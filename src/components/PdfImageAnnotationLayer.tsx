@@ -1,5 +1,9 @@
-import type { PaneId, PdfImageAnnotation } from "../types/pdf";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type {
+  PaneId,
+  PdfImageAnnotation,
+  PdfPageViewportInfo,
+} from "../types/pdf";
 import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
 
@@ -11,6 +15,18 @@ export type PdfImageAnnotationLayerProps = {
 };
 
 type TrimHandle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+type ResizeHandle = TrimHandle;
+
+const RESIZE_HANDLES: { handle: ResizeHandle; cursor: string }[] = [
+  { handle: "nw", cursor: "nwse-resize" },
+  { handle: "n", cursor: "ns-resize" },
+  { handle: "ne", cursor: "nesw-resize" },
+  { handle: "e", cursor: "ew-resize" },
+  { handle: "se", cursor: "nwse-resize" },
+  { handle: "s", cursor: "ns-resize" },
+  { handle: "sw", cursor: "nesw-resize" },
+  { handle: "w", cursor: "ew-resize" },
+];
 
 type Rect = {
   x: number;
@@ -37,16 +53,30 @@ type TrimPreview = {
   offsetY: number;
 };
 
+type PendingUpdate = {
+  id: string;
+  patch: Partial<PdfImageAnnotation>;
+};
+
 const MIN_IMAGE_SIZE = 24;
+const VIEWPORT_CHANGE_EPSILON = 0.5;
 
 function createImageAnnotationId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return `image-annotation-${crypto.randomUUID()}`;
+  }
+
   return `image-annotation-${Date.now()}-${Math.random()
     .toString(36)
     .slice(2)}`;
 }
 
 function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+  const safeMax = Math.max(min, max);
+  return Math.min(safeMax, Math.max(min, value));
 }
 
 function normalizeMimeType(dataUrl: string): "image/png" | "image/jpeg" {
@@ -76,7 +106,6 @@ async function cropImageDataUrl(params: {
 }): Promise<string> {
   const { imageDataUrl, displayWidth, displayHeight } = params;
   const image = await loadImage(imageDataUrl);
-
   const naturalWidth = image.naturalWidth || image.width;
   const naturalHeight = image.naturalHeight || image.height;
 
@@ -91,28 +120,33 @@ async function cropImageDataUrl(params: {
 
   const scaleX = naturalWidth / displayWidth;
   const scaleY = naturalHeight / displayHeight;
-
-  const sourceX = clamp(Math.round(params.trimLeft * scaleX), 0, naturalWidth - 1);
-  const sourceY = clamp(Math.round(params.trimTop * scaleY), 0, naturalHeight - 1);
+  const sourceX = clamp(
+    Math.round(params.trimLeft * scaleX),
+    0,
+    naturalWidth - 1,
+  );
+  const sourceY = clamp(
+    Math.round(params.trimTop * scaleY),
+    0,
+    naturalHeight - 1,
+  );
   const sourceRight = clamp(
     Math.round(naturalWidth - params.trimRight * scaleX),
     sourceX + 1,
-    naturalWidth
+    naturalWidth,
   );
   const sourceBottom = clamp(
     Math.round(naturalHeight - params.trimBottom * scaleY),
     sourceY + 1,
-    naturalHeight
+    naturalHeight,
   );
-
   const sourceWidth = Math.max(1, sourceRight - sourceX);
   const sourceHeight = Math.max(1, sourceBottom - sourceY);
-
   const canvas = document.createElement("canvas");
   canvas.width = sourceWidth;
   canvas.height = sourceHeight;
-
   const context = canvas.getContext("2d");
+
   if (!context) return imageDataUrl;
 
   context.drawImage(
@@ -124,7 +158,7 @@ async function cropImageDataUrl(params: {
     0,
     0,
     sourceWidth,
-    sourceHeight
+    sourceHeight,
   );
 
   return canvas.toDataURL(normalizeMimeType(imageDataUrl));
@@ -138,30 +172,25 @@ function getTrimAmounts(params: {
   height: number;
 }): TrimAmounts {
   const { handle, deltaX, deltaY, width, height } = params;
-
+  const minimumWidth = Math.min(MIN_IMAGE_SIZE, Math.max(1, width));
+  const minimumHeight = Math.min(MIN_IMAGE_SIZE, Math.max(1, height));
   let trimLeft = 0;
   let trimTop = 0;
   let trimRight = 0;
   let trimBottom = 0;
 
   if (handle.includes("w")) {
-    trimLeft = clamp(deltaX, 0, width - MIN_IMAGE_SIZE);
+    trimLeft = clamp(deltaX, 0, Math.max(0, width - minimumWidth));
   }
-
   if (handle.includes("e")) {
-    trimRight = clamp(-deltaX, 0, width - MIN_IMAGE_SIZE);
+    trimRight = clamp(-deltaX, 0, Math.max(0, width - minimumWidth));
   }
-
   if (handle.includes("n")) {
-    trimTop = clamp(deltaY, 0, height - MIN_IMAGE_SIZE);
+    trimTop = clamp(deltaY, 0, Math.max(0, height - minimumHeight));
   }
-
   if (handle.includes("s")) {
-    trimBottom = clamp(-deltaY, 0, height - MIN_IMAGE_SIZE);
+    trimBottom = clamp(-deltaY, 0, Math.max(0, height - minimumHeight));
   }
-
-  const nextWidth = Math.max(MIN_IMAGE_SIZE, width - trimLeft - trimRight);
-  const nextHeight = Math.max(MIN_IMAGE_SIZE, height - trimTop - trimBottom);
 
   return {
     trimLeft,
@@ -171,8 +200,8 @@ function getTrimAmounts(params: {
     rect: {
       x: trimLeft,
       y: trimTop,
-      width: nextWidth,
-      height: nextHeight,
+      width: Math.max(minimumWidth, width - trimLeft - trimRight),
+      height: Math.max(minimumHeight, height - trimTop - trimBottom),
     },
   };
 }
@@ -193,20 +222,17 @@ function getNextTrimRect(params: {
     height: params.annotation.height,
   });
 
-  const nextX = clamp(
-    params.annotation.x + trim.trimLeft,
-    0,
-    Math.max(0, params.viewportWidth - trim.rect.width)
-  );
-  const nextY = clamp(
-    params.annotation.y + trim.trimTop,
-    0,
-    Math.max(0, params.viewportHeight - trim.rect.height)
-  );
-
   return {
-    x: nextX,
-    y: nextY,
+    x: clamp(
+      params.annotation.x + trim.trimLeft,
+      0,
+      Math.max(0, params.viewportWidth - trim.rect.width),
+    ),
+    y: clamp(
+      params.annotation.y + trim.trimTop,
+      0,
+      Math.max(0, params.viewportHeight - trim.rect.height),
+    ),
     width: trim.rect.width,
     height: trim.rect.height,
   };
@@ -228,11 +254,9 @@ function getTrimPreview(params: {
     height: params.annotation.height,
   });
 
-  const rect = getNextTrimRect(params);
-
   return {
     annotationId: params.annotation.id,
-    rect,
+    rect: getNextTrimRect(params),
     imageDataUrl: params.annotation.imageDataUrl,
     originalWidth: params.annotation.width,
     originalHeight: params.annotation.height,
@@ -255,75 +279,180 @@ export function PdfImageAnnotationLayer({
   viewportWidth,
   viewportHeight,
 }: PdfImageAnnotationLayerProps) {
+  const previousViewportRef = useRef<PdfPageViewportInfo | null>(null);
+  const pageKeyRef = useRef(`${pane}:${pageNumber}`);
+  const interactionCleanupRef = useRef<(() => void) | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+  const pendingUpdateRef = useRef<PendingUpdate | null>(null);
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
+  const [croppingId, setCroppingId] = useState<string | null>(null);
 
   const blankPane = usePdfCreationStore((state) => state.blankPane);
   const clippedImageSelection = usePdfImageAnnotationStore(
-    (state) => state.clippedImageSelection
+    (state) => state.clippedImageSelection,
   );
   const imageAnnotations = usePdfImageAnnotationStore(
-    (state) => state.imageAnnotations
+    (state) => state.imageAnnotations,
   );
   const selectedImageAnnotationId = usePdfImageAnnotationStore(
-    (state) => state.selectedImageAnnotationId
+    (state) => state.selectedImageAnnotationId,
   );
   const addImageAnnotation = usePdfImageAnnotationStore(
-    (state) => state.addImageAnnotation
+    (state) => state.addImageAnnotation,
   );
   const updateImageAnnotation = usePdfImageAnnotationStore(
-    (state) => state.updateImageAnnotation
+    (state) => state.updateImageAnnotation,
   );
   const removeImageAnnotation = usePdfImageAnnotationStore(
-    (state) => state.removeImageAnnotation
+    (state) => state.removeImageAnnotation,
   );
   const selectImageAnnotation = usePdfImageAnnotationStore(
-    (state) => state.selectImageAnnotation
+    (state) => state.selectImageAnnotation,
+  );
+  const scalePageImageAnnotations = usePdfImageAnnotationStore(
+    (state) => state.scalePageImageAnnotations,
   );
 
+  const safeViewportWidth = Math.max(0, viewportWidth);
+  const safeViewportHeight = Math.max(0, viewportHeight);
   const canDropHere = blankPane === pane;
-  const pageAnnotations = imageAnnotations.filter(
-    (annotation) => annotation.pane === pane && annotation.page === pageNumber
+  const pageAnnotations = useMemo(
+    () =>
+      imageAnnotations.filter(
+        (annotation) =>
+          annotation.pane === pane && annotation.page === pageNumber,
+      ),
+    [imageAnnotations, pageNumber, pane],
   );
+
+  const flushPendingUpdate = () => {
+    if (animationFrameRef.current !== null) {
+      window.cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+
+    const pending = pendingUpdateRef.current;
+    pendingUpdateRef.current = null;
+    if (pending) updateImageAnnotation(pending.id, pending.patch);
+  };
+
+  const scheduleUpdate = (id: string, patch: Partial<PdfImageAnnotation>) => {
+    pendingUpdateRef.current = { id, patch };
+    if (animationFrameRef.current !== null) return;
+
+    animationFrameRef.current = window.requestAnimationFrame(() => {
+      animationFrameRef.current = null;
+      const pending = pendingUpdateRef.current;
+      pendingUpdateRef.current = null;
+      if (pending) updateImageAnnotation(pending.id, pending.patch);
+    });
+  };
+
+  const finishInteraction = () => {
+    const cleanup = interactionCleanupRef.current;
+    interactionCleanupRef.current = null;
+    cleanup?.();
+    flushPendingUpdate();
+  };
+
+  useEffect(() => {
+    return () => finishInteraction();
+  }, []);
+
+  useEffect(() => {
+    if (croppingId && croppingId !== selectedImageAnnotationId) {
+      setCroppingId(null);
+      setTrimPreview(null);
+    }
+  }, [croppingId, selectedImageAnnotationId]);
+
+  useEffect(() => {
+    const pageKey = `${pane}:${pageNumber}`;
+    if (pageKeyRef.current !== pageKey) {
+      pageKeyRef.current = pageKey;
+      previousViewportRef.current = null;
+      setTrimPreview(null);
+      setCroppingId(null);
+    }
+
+    const nextViewport: PdfPageViewportInfo = {
+      pane,
+      page: pageNumber,
+      width: safeViewportWidth,
+      height: safeViewportHeight,
+    };
+    const previousViewport = previousViewportRef.current;
+
+    if (
+      previousViewport &&
+      previousViewport.width > 0 &&
+      previousViewport.height > 0 &&
+      nextViewport.width > 0 &&
+      nextViewport.height > 0 &&
+      (Math.abs(previousViewport.width - nextViewport.width) >
+        VIEWPORT_CHANGE_EPSILON ||
+        Math.abs(previousViewport.height - nextViewport.height) >
+          VIEWPORT_CHANGE_EPSILON)
+    ) {
+      scalePageImageAnnotations(
+        pane,
+        pageNumber,
+        previousViewport,
+        nextViewport,
+      );
+      setTrimPreview(null);
+    }
+
+    previousViewportRef.current = nextViewport;
+  }, [
+    pageNumber,
+    pane,
+    safeViewportHeight,
+    safeViewportWidth,
+    scalePageImageAnnotations,
+  ]);
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     if (!canDropHere || !clippedImageSelection) return;
 
     const transferredId = event.dataTransfer.getData(
-      "application/pdf-analyzer-clipped-image"
+      "application/pdf-analyzer-clipped-image",
     );
     if (transferredId && transferredId !== clippedImageSelection.id) return;
 
     event.preventDefault();
     event.stopPropagation();
 
-    const rect = event.currentTarget.getBoundingClientRect();
-    const desiredWidth = Math.min(
-      clippedImageSelection.width,
-      viewportWidth * 0.85
-    );
-    const scale = desiredWidth / Math.max(1, clippedImageSelection.width);
-    const desiredHeight = Math.min(
-      clippedImageSelection.height * scale,
-      viewportHeight * 0.85
-    );
+    if (safeViewportWidth <= 0 || safeViewportHeight <= 0) return;
 
-    const x = clamp(
-      event.clientX - rect.left - desiredWidth / 2,
-      0,
-      Math.max(0, viewportWidth - desiredWidth)
-    );
-    const y = clamp(
-      event.clientY - rect.top - desiredHeight / 2,
-      0,
-      Math.max(0, viewportHeight - desiredHeight)
-    );
+    const rect = event.currentTarget.getBoundingClientRect();
+    /*
+     * Scale uniformly (never independently per axis) so a tall/narrow crop
+     * keeps its aspect ratio instead of being squashed when only its height
+     * would have exceeded the viewport cap.
+     */
+    const widthScale =
+      (safeViewportWidth * 0.85) / Math.max(1, clippedImageSelection.width);
+    const heightScale =
+      (safeViewportHeight * 0.85) / Math.max(1, clippedImageSelection.height);
+    const scale = Math.min(1, widthScale, heightScale);
+    const desiredWidth = clippedImageSelection.width * scale;
+    const desiredHeight = clippedImageSelection.height * scale;
 
     addImageAnnotation({
       id: createImageAnnotationId(),
       pane,
       page: pageNumber,
-      x,
-      y,
+      x: clamp(
+        event.clientX - rect.left - desiredWidth / 2,
+        0,
+        Math.max(0, safeViewportWidth - desiredWidth),
+      ),
+      y: clamp(
+        event.clientY - rect.top - desiredHeight / 2,
+        0,
+        Math.max(0, safeViewportHeight - desiredHeight),
+      ),
       width: desiredWidth,
       height: desiredHeight,
       imageDataUrl: clippedImageSelection.imageDataUrl,
@@ -334,133 +463,294 @@ export function PdfImageAnnotationLayer({
 
   const startMove = (
     event: React.PointerEvent<HTMLDivElement>,
-    annotation: PdfImageAnnotation
+    annotation: PdfImageAnnotation,
   ) => {
     const target = event.target;
     if (
-      target instanceof HTMLElement &&
-      (target.closest("[data-image-trim-handle='true']") ||
-        target.closest("[data-image-resize-handle='true']") ||
-        target.closest("button"))
+      event.button !== 0 ||
+      (target instanceof HTMLElement &&
+        (target.closest("[data-image-trim-handle='true']") ||
+          target.closest("[data-image-resize-handle='true']") ||
+          target.closest("button")))
     ) {
       return;
     }
 
     event.preventDefault();
     event.stopPropagation();
+    finishInteraction();
     setTrimPreview(null);
     selectImageAnnotation(annotation.id);
 
+    const pointerId = event.pointerId;
+    const pointerTarget = event.currentTarget;
     const startClientX = event.clientX;
     const startClientY = event.clientY;
     const startX = annotation.x;
     const startY = annotation.y;
+    let finished = false;
+
+    try {
+      pointerTarget.setPointerCapture(pointerId);
+    } catch {
+      // Window events remain available when capture is unsupported.
+    }
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
-      const deltaX = moveEvent.clientX - startClientX;
-      const deltaY = moveEvent.clientY - startClientY;
-
-      updateImageAnnotation(annotation.id, {
-        x: clamp(startX + deltaX, 0, Math.max(0, viewportWidth - annotation.width)),
-        y: clamp(startY + deltaY, 0, Math.max(0, viewportHeight - annotation.height)),
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.preventDefault();
+      scheduleUpdate(annotation.id, {
+        x: clamp(
+          startX + moveEvent.clientX - startClientX,
+          0,
+          Math.max(0, safeViewportWidth - annotation.width),
+        ),
+        y: clamp(
+          startY + moveEvent.clientY - startClientY,
+          0,
+          Math.max(0, safeViewportHeight - annotation.height),
+        ),
       });
     };
 
-    const handlePointerUp = () => {
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handleWindowBlur);
+      try {
+        if (pointerTarget.hasPointerCapture(pointerId)) {
+          pointerTarget.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Capture may already be released.
+      }
     };
 
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handlePointerUp);
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
+    };
+    const handleWindowBlur = () => {
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
+    };
+
+    interactionCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handlePointerMove, {
+      passive: false,
+    });
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handleWindowBlur);
   };
 
   const startResize = (
     event: React.PointerEvent<HTMLDivElement>,
-    annotation: PdfImageAnnotation
+    annotation: PdfImageAnnotation,
+    handle: ResizeHandle,
   ) => {
+    if (event.button !== 0) return;
+
     event.preventDefault();
     event.stopPropagation();
+    finishInteraction();
     setTrimPreview(null);
     selectImageAnnotation(annotation.id);
 
+    const pointerId = event.pointerId;
+    const pointerTarget = event.currentTarget;
     const startClientX = event.clientX;
     const startClientY = event.clientY;
+    const startX = annotation.x;
+    const startY = annotation.y;
     const startWidth = annotation.width;
     const startHeight = annotation.height;
     const aspectRatio = startWidth / Math.max(1, startHeight);
+    /*
+     * Corner handles scale both dimensions together (matching PowerPoint's
+     * default picture-resize behaviour, which preserves aspect ratio from
+     * the corners); edge handles stretch only that one dimension, for
+     * deliberate non-uniform resizing - same distinction PowerPoint makes.
+     */
+    const dirX = handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0;
+    const dirY = handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0;
+    const isCorner = dirX !== 0 && dirY !== 0;
+    let finished = false;
+
+    try {
+      pointerTarget.setPointerCapture(pointerId);
+    } catch {
+      // Window events remain available when capture is unsupported.
+    }
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.preventDefault();
+
       const deltaX = moveEvent.clientX - startClientX;
       const deltaY = moveEvent.clientY - startClientY;
 
-      const dominantDelta =
-        Math.abs(deltaX) >= Math.abs(deltaY) ? deltaX : deltaY * aspectRatio;
+      let nextX = startX;
+      let nextY = startY;
+      let nextWidth = startWidth;
+      let nextHeight = startHeight;
 
-      const maxWidth = Math.max(MIN_IMAGE_SIZE, viewportWidth - annotation.x);
-      const maxHeight = Math.max(MIN_IMAGE_SIZE, viewportHeight - annotation.y);
+      if (isCorner) {
+        const anchorX = dirX === 1 ? startX : startX + startWidth;
+        const anchorY = dirY === 1 ? startY : startY + startHeight;
+        const maxWidth =
+          dirX === 1 ? Math.max(0, safeViewportWidth - anchorX) : anchorX;
+        const maxHeight =
+          dirY === 1 ? Math.max(0, safeViewportHeight - anchorY) : anchorY;
+        const minimumWidth = Math.min(MIN_IMAGE_SIZE, maxWidth);
+        const minimumHeight = Math.min(MIN_IMAGE_SIZE, maxHeight);
 
-      let nextWidth = clamp(startWidth + dominantDelta, MIN_IMAGE_SIZE, maxWidth);
-      let nextHeight = nextWidth / aspectRatio;
+        const widthGrowth = deltaX * dirX;
+        const heightGrowth = deltaY * dirY;
+        const dominantGrowth =
+          Math.abs(widthGrowth) >= Math.abs(heightGrowth)
+            ? widthGrowth
+            : heightGrowth * aspectRatio;
 
-      if (nextHeight > maxHeight) {
-        nextHeight = maxHeight;
-        nextWidth = nextHeight * aspectRatio;
+        nextWidth = clamp(startWidth + dominantGrowth, minimumWidth, maxWidth);
+        nextHeight = nextWidth / Math.max(0.0001, aspectRatio);
+
+        if (nextHeight > maxHeight) {
+          nextHeight = maxHeight;
+          nextWidth = nextHeight * aspectRatio;
+        }
+
+        nextHeight = Math.max(minimumHeight, nextHeight);
+        nextX = dirX === 1 ? anchorX : anchorX - nextWidth;
+        nextY = dirY === 1 ? anchorY : anchorY - nextHeight;
+      } else if (dirX !== 0) {
+        const anchorX = dirX === 1 ? startX : startX + startWidth;
+        const maxWidth =
+          dirX === 1 ? Math.max(0, safeViewportWidth - anchorX) : anchorX;
+        const minimumWidth = Math.min(MIN_IMAGE_SIZE, maxWidth);
+
+        nextWidth = clamp(startWidth + deltaX * dirX, minimumWidth, maxWidth);
+        nextX = dirX === 1 ? anchorX : anchorX - nextWidth;
+      } else {
+        const anchorY = dirY === 1 ? startY : startY + startHeight;
+        const maxHeight =
+          dirY === 1 ? Math.max(0, safeViewportHeight - anchorY) : anchorY;
+        const minimumHeight = Math.min(MIN_IMAGE_SIZE, maxHeight);
+
+        nextHeight = clamp(startHeight + deltaY * dirY, minimumHeight, maxHeight);
+        nextY = dirY === 1 ? anchorY : anchorY - nextHeight;
       }
 
-      updateImageAnnotation(annotation.id, {
+      scheduleUpdate(annotation.id, {
+        x: nextX,
+        y: nextY,
         width: nextWidth,
         height: nextHeight,
       });
     };
 
-    const handlePointerUp = () => {
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handleWindowBlur);
+      try {
+        if (pointerTarget.hasPointerCapture(pointerId)) {
+          pointerTarget.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Capture may already be released.
+      }
     };
 
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handlePointerUp);
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
+    };
+    const handleWindowBlur = () => {
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
+    };
+
+    interactionCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handlePointerMove, {
+      passive: false,
+    });
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handleWindowBlur);
   };
 
   const startTrim = (
     event: React.PointerEvent<HTMLDivElement>,
     annotation: PdfImageAnnotation,
-    handle: TrimHandle
+    handle: TrimHandle,
   ) => {
+    if (event.button !== 0) return;
+
     event.preventDefault();
     event.stopPropagation();
+    finishInteraction();
     selectImageAnnotation(annotation.id);
 
+    const pointerId = event.pointerId;
+    const pointerTarget = event.currentTarget;
     const startClientX = event.clientX;
     const startClientY = event.clientY;
-    const startAnnotation = annotation;
+    const startAnnotation = { ...annotation };
+    let finished = false;
+
+    try {
+      pointerTarget.setPointerCapture(pointerId);
+    } catch {
+      // Window events remain available when capture is unsupported.
+    }
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       moveEvent.preventDefault();
-
       setTrimPreview(
         getTrimPreview({
           annotation: startAnnotation,
           handle,
           deltaX: moveEvent.clientX - startClientX,
           deltaY: moveEvent.clientY - startClientY,
-          viewportWidth,
-          viewportHeight,
-        })
+          viewportWidth: safeViewportWidth,
+          viewportHeight: safeViewportHeight,
+        }),
       );
     };
 
-    const handlePointerUp = async (upEvent: PointerEvent) => {
-      upEvent.preventDefault();
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("blur", handleWindowBlur);
+      try {
+        if (pointerTarget.hasPointerCapture(pointerId)) {
+          pointerTarget.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Capture may already be released.
+      }
+    };
 
-      const deltaX = upEvent.clientX - startClientX;
-      const deltaY = upEvent.clientY - startClientY;
-
+    const commitTrim = async (clientX: number, clientY: number) => {
+      const deltaX = clientX - startClientX;
+      const deltaY = clientY - startClientY;
       const trim = getTrimAmounts({
         handle,
         deltaX,
@@ -468,16 +758,14 @@ export function PdfImageAnnotationLayer({
         width: startAnnotation.width,
         height: startAnnotation.height,
       });
-
       const rect = getNextTrimRect({
         annotation: startAnnotation,
         handle,
         deltaX,
         deltaY,
-        viewportWidth,
-        viewportHeight,
+        viewportWidth: safeViewportWidth,
+        viewportHeight: safeViewportHeight,
       });
-
       const didTrim =
         trim.trimLeft > 0 ||
         trim.trimTop > 0 ||
@@ -486,9 +774,6 @@ export function PdfImageAnnotationLayer({
 
       if (!didTrim) {
         setTrimPreview(null);
-        window.removeEventListener("pointermove", handlePointerMove);
-        window.removeEventListener("pointerup", handlePointerUp);
-        window.removeEventListener("pointercancel", handlePointerUp);
         return;
       }
 
@@ -502,7 +787,6 @@ export function PdfImageAnnotationLayer({
           trimRight: trim.trimRight,
           trimBottom: trim.trimBottom,
         });
-
         updateImageAnnotation(annotation.id, {
           ...rect,
           imageDataUrl: nextImageDataUrl,
@@ -513,15 +797,33 @@ export function PdfImageAnnotationLayer({
       } finally {
         setTrimPreview(null);
       }
-
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handlePointerUp);
     };
 
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handlePointerUp);
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      cleanup();
+      interactionCleanupRef.current = null;
+      void commitTrim(endEvent.clientX, endEvent.clientY);
+    };
+    const handlePointerCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      cleanup();
+      interactionCleanupRef.current = null;
+      setTrimPreview(null);
+    };
+    const handleWindowBlur = () => {
+      cleanup();
+      interactionCleanupRef.current = null;
+      setTrimPreview(null);
+    };
+
+    interactionCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handlePointerMove, {
+      passive: false,
+    });
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("blur", handleWindowBlur);
   };
 
   const renderImageTrimHandles = (annotation: PdfImageAnnotation) => {
@@ -533,10 +835,30 @@ export function PdfImageAnnotationLayer({
         className={`pdf-image-trim-handle trim-${handle}`}
         data-image-trim-handle="true"
         title={getTrimHandleTitle(handle)}
-        onPointerDown={(event) => startTrim(event, annotation, handle)}
+        role="button"
+        aria-label={getTrimHandleTitle(handle)}
+        onPointerDown={(pointerEvent) =>
+          startTrim(pointerEvent, annotation, handle)
+        }
       />
     ));
   };
+
+  const renderImageResizeHandles = (annotation: PdfImageAnnotation) =>
+    RESIZE_HANDLES.map(({ handle, cursor }) => (
+      <div
+        key={handle}
+        className={`pdf-image-annotation-resize-handle handle-${handle}`}
+        data-image-resize-handle="true"
+        style={{ cursor }}
+        onPointerDown={(pointerEvent) =>
+          startResize(pointerEvent, annotation, handle)
+        }
+        title="ドラッグして画像サイズ変更"
+        role="button"
+        aria-label={`貼り付け画像のサイズを変更 (${handle})`}
+      />
+    ));
 
   return (
     <div
@@ -544,19 +866,20 @@ export function PdfImageAnnotationLayer({
       style={{
         position: "absolute",
         inset: 0,
-        width: `${viewportWidth}px`,
-        height: `${viewportHeight}px`,
+        width: `${safeViewportWidth}px`,
+        height: `${safeViewportHeight}px`,
         zIndex: 26,
-        pointerEvents: canDropHere || pageAnnotations.length > 0 ? "auto" : "none",
+        pointerEvents:
+          canDropHere || pageAnnotations.length > 0 ? "auto" : "none",
       }}
-      onDragOver={(event) => {
+      onDragOver={(dragEvent) => {
         if (!canDropHere || !clippedImageSelection) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
+        dragEvent.preventDefault();
+        dragEvent.dataTransfer.dropEffect = "copy";
       }}
       onDrop={handleDrop}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) {
+      onPointerDown={(pointerEvent) => {
+        if (pointerEvent.target === pointerEvent.currentTarget) {
           setTrimPreview(null);
           selectImageAnnotation(null);
         }
@@ -564,7 +887,9 @@ export function PdfImageAnnotationLayer({
     >
       {pageAnnotations.map((annotation) => {
         const selected = selectedImageAnnotationId === annotation.id;
-        const preview = trimPreview?.annotationId === annotation.id ? trimPreview : null;
+        const isCropping = croppingId === annotation.id;
+        const preview =
+          trimPreview?.annotationId === annotation.id ? trimPreview : null;
         const rect = preview?.rect ?? annotation;
 
         return (
@@ -582,12 +907,24 @@ export function PdfImageAnnotationLayer({
               top: `${rect.y}px`,
               width: `${rect.width}px`,
               height: `${rect.height}px`,
-              border: selected ? "1px solid #2563eb" : "none",
+              border: isCropping
+                ? "1.5px solid #111827"
+                : selected
+                  ? "1.5px solid var(--edge-accent, #4f8cff)"
+                  : "none",
+              boxShadow:
+                selected && !isCropping
+                  ? "0 0 0 3px rgba(79, 140, 255, 0.16)"
+                  : "none",
               boxSizing: "border-box",
               background: "rgba(255,255,255,0.01)",
               overflow: "visible",
+              cursor: isCropping ? "default" : "move",
             }}
-            onPointerDown={(event) => startMove(event, annotation)}
+            onPointerDown={(pointerEvent) => {
+              if (isCropping) return;
+              startMove(pointerEvent, annotation);
+            }}
           >
             <div
               className="pdf-image-annotation-crop-view"
@@ -631,31 +968,67 @@ export function PdfImageAnnotationLayer({
               )}
             </div>
 
-            {selected && (
+            {selected && isCropping && (
               <>
                 {renderImageTrimHandles(annotation)}
+                <div className="pdf-image-annotation-toolbar cropping">
+                  <button
+                    type="button"
+                    className="pdf-image-annotation-toolbar-button primary"
+                    onPointerDown={(pointerEvent) =>
+                      pointerEvent.stopPropagation()
+                    }
+                    onClick={(clickEvent) => {
+                      clickEvent.preventDefault();
+                      clickEvent.stopPropagation();
+                      setTrimPreview(null);
+                      setCroppingId(null);
+                    }}
+                    title="トリミングを終了"
+                  >
+                    ✓ トリミング完了
+                  </button>
+                </div>
+              </>
+            )}
 
-                <button
-                  type="button"
-                  className="pdf-image-annotation-delete-button"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setTrimPreview(null);
-                    removeImageAnnotation(annotation.id);
-                  }}
-                  title="貼り付け画像を削除"
-                >
-                  ×
-                </button>
-
-                <div
-                  className="pdf-image-annotation-resize-handle"
-                  data-image-resize-handle="true"
-                  onPointerDown={(event) => startResize(event, annotation)}
-                  title="ドラッグして画像サイズ変更"
-                />
+            {selected && !isCropping && (
+              <>
+                {renderImageResizeHandles(annotation)}
+                <div className="pdf-image-annotation-toolbar">
+                  <button
+                    type="button"
+                    className="pdf-image-annotation-toolbar-button"
+                    onPointerDown={(pointerEvent) =>
+                      pointerEvent.stopPropagation()
+                    }
+                    onClick={(clickEvent) => {
+                      clickEvent.preventDefault();
+                      clickEvent.stopPropagation();
+                      setCroppingId(annotation.id);
+                    }}
+                    title="画像をトリミング(不要な部分を切り取り)"
+                  >
+                    ✂ トリミング
+                  </button>
+                  <button
+                    type="button"
+                    className="pdf-image-annotation-delete-button"
+                    onPointerDown={(pointerEvent) =>
+                      pointerEvent.stopPropagation()
+                    }
+                    onClick={(clickEvent) => {
+                      clickEvent.preventDefault();
+                      clickEvent.stopPropagation();
+                      setTrimPreview(null);
+                      removeImageAnnotation(annotation.id);
+                    }}
+                    title="貼り付け画像を削除"
+                    aria-label="貼り付け画像を削除"
+                  >
+                    ×
+                  </button>
+                </div>
               </>
             )}
           </div>

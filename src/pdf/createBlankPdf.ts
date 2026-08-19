@@ -67,6 +67,48 @@ export async function addBlankPdfPage(
   return await pdfDoc.save();
 }
 
+export async function getPdfPageSize(
+  pdfBytes: PdfBytesInput,
+  pageNumber = 1
+): Promise<{ width: number; height: number } | null> {
+  try {
+    const pdfDoc = await loadPdf(pdfBytes);
+    const pages = pdfDoc.getPages();
+    const index = Math.min(
+      Math.max(0, Math.floor(pageNumber) - 1),
+      Math.max(0, pages.length - 1)
+    );
+    const page = pages[index];
+
+    if (!page) return null;
+
+    return { width: page.getWidth(), height: page.getHeight() };
+  } catch {
+    return null;
+  }
+}
+
+export async function removeBlankPdfPage(
+  pdfBytes: PdfBytesInput,
+  pageNumber: number
+): Promise<Uint8Array> {
+  const pdfDoc = await loadPdf(pdfBytes);
+  const pages = pdfDoc.getPages();
+
+  if (pages.length <= 1) {
+    throw new Error("最後の1ページは削除できません。");
+  }
+
+  const targetIndex = Math.min(
+    Math.max(0, Math.floor(pageNumber) - 1),
+    pages.length - 1
+  );
+
+  pdfDoc.removePage(targetIndex);
+
+  return await pdfDoc.save();
+}
+
 export async function rotateBlankPdfPage(
   pdfBytes: PdfBytesInput,
   pageNumber: number,

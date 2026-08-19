@@ -15,6 +15,7 @@ type ViewerState = {
   panes: Record<PaneId, PaneState>;
 
   loadPdf: (pane: PaneId, url: string, title?: string) => void;
+  updatePdfUrl: (pane: PaneId, url: string, title?: string) => void;
   clearPdf: (pane: PaneId) => void;
 
   setPageNumber: (pane: PaneId, pageNumber: number) => void;
@@ -34,6 +35,7 @@ type ViewerState = {
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 6;
 const DEFAULT_SCALE = 1.15;
+const ZOOM_FACTOR = 1.1;
 
 const initialPaneState: PaneState = {
   pdfUrl: null,
@@ -46,13 +48,21 @@ const initialPaneState: PaneState = {
 };
 
 function clampScale(scale: number): number {
-  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number(scale.toFixed(2))));
+  return Math.min(
+    MAX_SCALE,
+    Math.max(MIN_SCALE, Number(scale.toFixed(3)))
+  );
 }
 
 function clampPage(pageNumber: number, totalPages: number): number {
   if (!Number.isFinite(pageNumber)) return 1;
+
   const page = Math.floor(pageNumber);
-  if (totalPages > 0) return Math.min(Math.max(1, page), totalPages);
+
+  if (totalPages > 0) {
+    return Math.min(Math.max(1, page), totalPages);
+  }
+
   return Math.max(1, page);
 }
 
@@ -79,6 +89,24 @@ export const useViewerStore = create<ViewerState>((set) => ({
       },
     })),
 
+  /*
+   * Same document reloaded under a new blob URL (e.g. after adding/rotating
+   * a page in a blank PDF) - unlike loadPdf, this keeps the pane's current
+   * page/zoom instead of resetting to page 1 / default scale, so the edit
+   * doesn't cause a visible flash back to the start of the document.
+   */
+  updatePdfUrl: (pane, url, title) =>
+    set((state) => ({
+      panes: {
+        ...state.panes,
+        [pane]: {
+          ...state.panes[pane],
+          pdfUrl: url,
+          title: title ?? state.panes[pane].title,
+        },
+      },
+    })),
+
   clearPdf: (pane) =>
     set((state) => ({
       panes: {
@@ -91,14 +119,25 @@ export const useViewerStore = create<ViewerState>((set) => ({
     set((state) => {
       const current = state.panes[pane];
       const safePage = clampPage(pageNumber, current.totalPages);
+
       if (current.pageNumber === safePage) return state;
-      return { panes: { ...state.panes, [pane]: { ...current, pageNumber: safePage } } };
+
+      return {
+        panes: {
+          ...state.panes,
+          [pane]: {
+            ...current,
+            pageNumber: safePage,
+          },
+        },
+      };
     }),
 
   jumpToPage: (pane, pageNumber) =>
     set((state) => {
       const current = state.panes[pane];
       const safePage = clampPage(pageNumber, current.totalPages);
+
       return {
         panes: {
           ...state.panes,
@@ -115,6 +154,7 @@ export const useViewerStore = create<ViewerState>((set) => ({
     set((state) => {
       const current = state.panes[pane];
       const safeTotal = Math.max(0, totalPages);
+
       return {
         panes: {
           ...state.panes,
@@ -130,29 +170,67 @@ export const useViewerStore = create<ViewerState>((set) => ({
   zoomIn: (pane) =>
     set((state) => {
       const current = state.panes[pane];
-      return { panes: { ...state.panes, [pane]: { ...current, userScale: clampScale(current.userScale + 0.15) } } };
+
+      return {
+        panes: {
+          ...state.panes,
+          [pane]: {
+            ...current,
+            userScale: clampScale(current.userScale * ZOOM_FACTOR),
+          },
+        },
+      };
     }),
 
   zoomOut: (pane) =>
     set((state) => {
       const current = state.panes[pane];
-      return { panes: { ...state.panes, [pane]: { ...current, userScale: clampScale(current.userScale - 0.15) } } };
+
+      return {
+        panes: {
+          ...state.panes,
+          [pane]: {
+            ...current,
+            userScale: clampScale(current.userScale / ZOOM_FACTOR),
+          },
+        },
+      };
     }),
 
   setUserScale: (pane, scale) =>
     set((state) => {
       const current = state.panes[pane];
       const nextScale = clampScale(scale);
+
       if (current.userScale === nextScale) return state;
-      return { panes: { ...state.panes, [pane]: { ...current, userScale: nextScale } } };
+
+      return {
+        panes: {
+          ...state.panes,
+          [pane]: {
+            ...current,
+            userScale: nextScale,
+          },
+        },
+      };
     }),
 
   setFitScale: (pane, fitScale) =>
     set((state) => {
       const current = state.panes[pane];
       const nextFitScale = clampScale(fitScale);
+
       if (current.fitScale === nextFitScale) return state;
-      return { panes: { ...state.panes, [pane]: { ...current, fitScale: nextFitScale } } };
+
+      return {
+        panes: {
+          ...state.panes,
+          [pane]: {
+            ...current,
+            fitScale: nextFitScale,
+          },
+        },
+      };
     }),
 
   openLeftPdfOnRightDifferentPage: () =>
@@ -168,7 +246,10 @@ export const useViewerStore = create<ViewerState>((set) => ({
       return {
         panes: {
           ...state.panes,
-          left: { ...leftPane, pageNumber: leftCurrentPage },
+          left: {
+            ...leftPane,
+            pageNumber: leftCurrentPage,
+          },
           right: {
             ...rightPane,
             pdfUrl: leftPane.pdfUrl,
@@ -192,14 +273,10 @@ export const useViewerStore = create<ViewerState>((set) => ({
         panes: {
           left: {
             ...rightPane,
-            userScale: leftPane.userScale,
-            fitScale: leftPane.fitScale,
             jumpRequestId: leftPane.jumpRequestId + 1,
           },
           right: {
             ...leftPane,
-            userScale: rightPane.userScale,
-            fitScale: rightPane.fitScale,
             jumpRequestId: rightPane.jumpRequestId + 1,
           },
         },

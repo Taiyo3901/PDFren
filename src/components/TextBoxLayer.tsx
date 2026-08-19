@@ -1,6 +1,19 @@
-import { useEffect, useRef } from "react";
-import type { PaneId, PdfTextBox } from "../types/pdf";
+import { useEffect, useMemo, useRef } from "react";
+import type { PaneId, PdfPageViewportInfo, PdfTextBox } from "../types/pdf";
 import { usePdfTextBoxStore } from "../store/pdfTextBoxStore";
+
+type ResizeDirection = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+const RESIZE_HANDLES: { direction: ResizeDirection; cursor: string }[] = [
+  { direction: "nw", cursor: "nwse-resize" },
+  { direction: "n", cursor: "ns-resize" },
+  { direction: "ne", cursor: "nesw-resize" },
+  { direction: "e", cursor: "ew-resize" },
+  { direction: "se", cursor: "nwse-resize" },
+  { direction: "s", cursor: "ns-resize" },
+  { direction: "sw", cursor: "nesw-resize" },
+  { direction: "w", cursor: "ew-resize" },
+];
 
 type TextBoxLayerProps = {
   pane: PaneId;
@@ -9,21 +22,43 @@ type TextBoxLayerProps = {
   viewportHeight: number;
 };
 
+type ViewportSize = {
+  width: number;
+  height: number;
+};
+
+const TEXTBOX_CLICK_SUPPRESS_MS = 500;
+const DEFAULT_TEXTBOX_WIDTH = 220;
+const DEFAULT_TEXTBOX_HEIGHT = 82;
+const MIN_TEXTBOX_WIDTH = 72;
+const MIN_TEXTBOX_HEIGHT = 34;
+const VIEWPORT_CHANGE_EPSILON = 0.5;
+
 function createTextBoxId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return `textbox-${crypto.randomUUID()}`;
+  }
+
   return `textbox-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+  const safeMax = Math.max(min, max);
+  return Math.min(safeMax, Math.max(min, value));
 }
 
-/**
- * テキストボックス選択直後に Sidebar が開き、PDF表示領域が横へ移動すると、
- * pointerup/click の座標がテキストボックス外として判定されることがあります。
- * その直後の背景クリックで selectTextBox(null) されるのを防ぐため、
- * テキストボックス操作開始後は短時間だけ背景クリック解除を抑止します。
- */
-const TEXTBOX_CLICK_SUPPRESS_MS = 500;
+function getSafeViewportSize(
+  viewportWidth: number,
+  viewportHeight: number,
+): ViewportSize {
+  return {
+    width: Math.max(0, viewportWidth),
+    height: Math.max(0, viewportHeight),
+  };
+}
 
 export function TextBoxLayer({
   pane,
@@ -32,43 +67,165 @@ export function TextBoxLayer({
   viewportHeight,
 }: TextBoxLayerProps) {
   const suppressBackgroundClickUntilRef = useRef(0);
+  const previousViewportRef = useRef<PdfPageViewportInfo | null>(null);
+  const pageKeyRef = useRef(`${pane}:${pageNumber}`);
+  const interactionCleanupRef = useRef<(() => void) | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+  const pendingUpdateRef = useRef<{
+    id: string;
+    patch: Partial<PdfTextBox>;
+  } | null>(null);
 
   const textBoxAddArmed = usePdfTextBoxStore((state) => state.textBoxAddArmed);
-  const selectedTextBoxId = usePdfTextBoxStore((state) => state.selectedTextBoxId);
+  const selectedTextBoxId = usePdfTextBoxStore(
+    (state) => state.selectedTextBoxId,
+  );
   const textBoxes = usePdfTextBoxStore((state) => state.textBoxes);
   const addTextBox = usePdfTextBoxStore((state) => state.addTextBox);
   const updateTextBox = usePdfTextBoxStore((state) => state.updateTextBox);
   const removeTextBox = usePdfTextBoxStore((state) => state.removeTextBox);
   const selectTextBox = usePdfTextBoxStore((state) => state.selectTextBox);
-  const cancelTextBoxAdd = usePdfTextBoxStore((state) => state.cancelTextBoxAdd);
-  const setViewportInfo = usePdfTextBoxStore((state) => state.setViewportInfo);
-
-  useEffect(() => {
-    setViewportInfo({
-      pane,
-      page: pageNumber,
-      width: viewportWidth,
-      height: viewportHeight,
-    });
-  }, [pane, pageNumber, viewportWidth, viewportHeight, setViewportInfo]);
-
-  const pageTextBoxes = textBoxes.filter(
-    (box) => box.pane === pane && box.page === pageNumber
+  const cancelTextBoxAdd = usePdfTextBoxStore(
+    (state) => state.cancelTextBoxAdd,
   );
+  const setViewportInfo = usePdfTextBoxStore((state) => state.setViewportInfo);
+  const scalePageTextBoxes = usePdfTextBoxStore(
+    (state) => state.scalePageTextBoxes,
+  );
+
+  const pageTextBoxes = useMemo(
+    () =>
+      textBoxes.filter((box) => box.pane === pane && box.page === pageNumber),
+    [pageNumber, pane, textBoxes],
+  );
+
+  const safeViewport = getSafeViewportSize(viewportWidth, viewportHeight);
 
   const suppressBackgroundClick = () => {
     suppressBackgroundClickUntilRef.current =
       Date.now() + TEXTBOX_CLICK_SUPPRESS_MS;
   };
 
-  const isBackgroundClickSuppressed = () => {
-    return Date.now() < suppressBackgroundClickUntilRef.current;
+  const isBackgroundClickSuppressed = () =>
+    Date.now() < suppressBackgroundClickUntilRef.current;
+
+  const flushPendingUpdate = () => {
+    if (animationFrameRef.current !== null) {
+      window.cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+
+    const pending = pendingUpdateRef.current;
+    pendingUpdateRef.current = null;
+
+    if (pending) {
+      updateTextBox(pending.id, pending.patch);
+    }
   };
 
-  const handleLayerClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) {
-      return;
+  const scheduleUpdate = (id: string, patch: Partial<PdfTextBox>) => {
+    pendingUpdateRef.current = { id, patch };
+
+    if (animationFrameRef.current !== null) return;
+
+    animationFrameRef.current = window.requestAnimationFrame(() => {
+      animationFrameRef.current = null;
+      const pending = pendingUpdateRef.current;
+      pendingUpdateRef.current = null;
+
+      if (pending) {
+        updateTextBox(pending.id, pending.patch);
+      }
+    });
+  };
+
+  const finishInteraction = () => {
+    const cleanup = interactionCleanupRef.current;
+    interactionCleanupRef.current = null;
+    cleanup?.();
+    flushPendingUpdate();
+  };
+
+  useEffect(() => {
+    return () => {
+      finishInteraction();
+    };
+  }, []);
+
+  /*
+   * PdfPage commits its new viewport only after the back-buffer canvas has
+   * completed. Scale all text boxes in one store action at that same commit.
+   */
+  useEffect(() => {
+    const pageKey = `${pane}:${pageNumber}`;
+
+    if (pageKeyRef.current !== pageKey) {
+      pageKeyRef.current = pageKey;
+      previousViewportRef.current = null;
     }
+
+    const nextViewport: PdfPageViewportInfo = {
+      pane,
+      page: pageNumber,
+      width: safeViewport.width,
+      height: safeViewport.height,
+    };
+    const previousViewport = previousViewportRef.current;
+
+    if (
+      previousViewport &&
+      previousViewport.width > 0 &&
+      previousViewport.height > 0 &&
+      nextViewport.width > 0 &&
+      nextViewport.height > 0 &&
+      (Math.abs(previousViewport.width - nextViewport.width) >
+        VIEWPORT_CHANGE_EPSILON ||
+        Math.abs(previousViewport.height - nextViewport.height) >
+          VIEWPORT_CHANGE_EPSILON)
+    ) {
+      scalePageTextBoxes(pane, pageNumber, previousViewport, nextViewport);
+    } else {
+      setViewportInfo(nextViewport);
+    }
+
+    previousViewportRef.current = nextViewport;
+  }, [
+    pageNumber,
+    pane,
+    safeViewport.height,
+    safeViewport.width,
+    scalePageTextBoxes,
+    setViewportInfo,
+  ]);
+
+  useEffect(() => {
+    const handleGlobalPointerDown = (event: PointerEvent) => {
+      if (!selectedTextBoxId || isBackgroundClickSuppressed()) return;
+
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+
+      if (
+        target.closest(".pdf-text-box") ||
+        target.closest(".textbox-settings-card") ||
+        target.closest(".floating-sidebar") ||
+        target.closest(".sidebar")
+      ) {
+        return;
+      }
+
+      selectTextBox(null);
+    };
+
+    window.addEventListener("pointerdown", handleGlobalPointerDown, true);
+
+    return () => {
+      window.removeEventListener("pointerdown", handleGlobalPointerDown, true);
+    };
+  }, [selectedTextBoxId, selectTextBox]);
+
+  const handleLayerClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
 
     if (isBackgroundClickSuppressed()) {
       event.preventDefault();
@@ -81,9 +238,21 @@ export function TextBoxLayer({
       return;
     }
 
+    if (safeViewport.width <= 0 || safeViewport.height <= 0) return;
+
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = clamp(event.clientX - rect.left, 0, viewportWidth - 220);
-    const y = clamp(event.clientY - rect.top, 0, viewportHeight - 82);
+    const width = Math.min(DEFAULT_TEXTBOX_WIDTH, safeViewport.width);
+    const height = Math.min(DEFAULT_TEXTBOX_HEIGHT, safeViewport.height);
+    const x = clamp(
+      event.clientX - rect.left,
+      0,
+      Math.max(0, safeViewport.width - width),
+    );
+    const y = clamp(
+      event.clientY - rect.top,
+      0,
+      Math.max(0, safeViewport.height - height),
+    );
 
     addTextBox({
       id: createTextBoxId(),
@@ -91,8 +260,8 @@ export function TextBoxLayer({
       page: pageNumber,
       x,
       y,
-      width: 220,
-      height: 82,
+      width,
+      height,
       text: "",
       fontSize: 15,
       color: "#000000",
@@ -107,91 +276,212 @@ export function TextBoxLayer({
 
   const startMove = (
     event: React.PointerEvent<HTMLDivElement>,
-    box: PdfTextBox
+    box: PdfTextBox,
   ) => {
+    if (event.button !== 0) return;
+
     event.preventDefault();
     event.stopPropagation();
-
+    finishInteraction();
     suppressBackgroundClick();
     selectTextBox(box.id);
 
+    const pointerId = event.pointerId;
+    const pointerTarget = event.currentTarget;
     const startClientX = event.clientX;
     const startClientY = event.clientY;
     const startX = box.x;
     const startY = box.y;
+    let finished = false;
+
+    try {
+      pointerTarget.setPointerCapture(pointerId);
+    } catch {
+      // Continue with window pointer events when capture is unavailable.
+    }
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handleWindowBlur);
+
+      try {
+        if (pointerTarget.hasPointerCapture(pointerId)) {
+          pointerTarget.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Pointer capture may already be released.
+      }
+
+      suppressBackgroundClick();
+    };
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+
+      moveEvent.preventDefault();
       suppressBackgroundClick();
-
-      const deltaX = moveEvent.clientX - startClientX;
-      const deltaY = moveEvent.clientY - startClientY;
-
-      const nextX = clamp(startX + deltaX, 0, viewportWidth - box.width);
-      const nextY = clamp(startY + deltaY, 0, viewportHeight - box.height);
-
-      updateTextBox(box.id, {
-        x: nextX,
-        y: nextY,
+      scheduleUpdate(box.id, {
+        x: clamp(
+          startX + moveEvent.clientX - startClientX,
+          0,
+          Math.max(0, safeViewport.width - box.width),
+        ),
+        y: clamp(
+          startY + moveEvent.clientY - startClientY,
+          0,
+          Math.max(0, safeViewport.height - box.height),
+        ),
       });
     };
 
-    const handlePointerUp = () => {
-      suppressBackgroundClick();
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
     };
 
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
+    const handleWindowBlur = () => {
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
+    };
+
+    interactionCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handlePointerMove, {
+      passive: false,
+    });
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handleWindowBlur);
   };
 
   const startResize = (
     event: React.PointerEvent<HTMLDivElement>,
-    box: PdfTextBox
+    box: PdfTextBox,
+    direction: ResizeDirection,
   ) => {
+    if (event.button !== 0) return;
+
     event.preventDefault();
     event.stopPropagation();
-
+    finishInteraction();
     suppressBackgroundClick();
     selectTextBox(box.id);
 
+    const pointerId = event.pointerId;
+    const pointerTarget = event.currentTarget;
     const startClientX = event.clientX;
     const startClientY = event.clientY;
+    const startX = box.x;
+    const startY = box.y;
     const startWidth = box.width;
     const startHeight = box.height;
+    const affectsRight = direction.includes("e");
+    const affectsLeft = direction.includes("w");
+    const affectsBottom = direction.includes("s");
+    const affectsTop = direction.includes("n");
+    let finished = false;
+
+    try {
+      pointerTarget.setPointerCapture(pointerId);
+    } catch {
+      // Continue with window pointer events when capture is unavailable.
+    }
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handleWindowBlur);
+
+      try {
+        if (pointerTarget.hasPointerCapture(pointerId)) {
+          pointerTarget.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Pointer capture may already be released.
+      }
+
+      suppressBackgroundClick();
+    };
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+
+      moveEvent.preventDefault();
       suppressBackgroundClick();
 
-      const deltaX = moveEvent.clientX - startClientX;
-      const deltaY = moveEvent.clientY - startClientY;
+      const dx = moveEvent.clientX - startClientX;
+      const dy = moveEvent.clientY - startClientY;
 
-      const nextWidth = clamp(
-        startWidth + deltaX,
-        72,
-        Math.max(72, viewportWidth - box.x)
-      );
+      let nextX = startX;
+      let nextY = startY;
+      let nextWidth = startWidth;
+      let nextHeight = startHeight;
 
-      const nextHeight = clamp(
-        startHeight + deltaY,
-        34,
-        Math.max(34, viewportHeight - box.y)
-      );
+      if (affectsRight) {
+        const availableWidth = Math.max(0, safeViewport.width - startX);
+        const minimumWidth = Math.min(MIN_TEXTBOX_WIDTH, availableWidth);
+        nextWidth = clamp(startWidth + dx, minimumWidth, availableWidth);
+      }
 
-      updateTextBox(box.id, {
+      if (affectsLeft) {
+        const maxDx = startWidth - MIN_TEXTBOX_WIDTH;
+        const minDx = -startX;
+        const clampedDx = clamp(dx, minDx, Math.max(minDx, maxDx));
+        nextX = startX + clampedDx;
+        nextWidth = startWidth - clampedDx;
+      }
+
+      if (affectsBottom) {
+        const availableHeight = Math.max(0, safeViewport.height - startY);
+        const minimumHeight = Math.min(MIN_TEXTBOX_HEIGHT, availableHeight);
+        nextHeight = clamp(startHeight + dy, minimumHeight, availableHeight);
+      }
+
+      if (affectsTop) {
+        const maxDy = startHeight - MIN_TEXTBOX_HEIGHT;
+        const minDy = -startY;
+        const clampedDy = clamp(dy, minDy, Math.max(minDy, maxDy));
+        nextY = startY + clampedDy;
+        nextHeight = startHeight - clampedDy;
+      }
+
+      scheduleUpdate(box.id, {
+        x: nextX,
+        y: nextY,
         width: nextWidth,
         height: nextHeight,
       });
     };
 
-    const handlePointerUp = () => {
-      suppressBackgroundClick();
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+    const handlePointerEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
     };
 
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
+    const handleWindowBlur = () => {
+      flushPendingUpdate();
+      cleanup();
+      interactionCleanupRef.current = null;
+    };
+
+    interactionCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handlePointerMove, {
+      passive: false,
+    });
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handleWindowBlur);
   };
 
   return (
@@ -200,12 +490,9 @@ export function TextBoxLayer({
       style={{
         position: "absolute",
         inset: 0,
-        width: `${viewportWidth}px`,
-        height: `${viewportHeight}px`,
+        width: `${safeViewport.width}px`,
+        height: `${safeViewport.height}px`,
         zIndex: 30,
-        // 重要:
-        // ページ全体でイベントを拾うのは「テキストボックス追加モード」の時だけ。
-        // 通常時は親レイヤーを透過し、画像貼り付け/画像移動/画像トリミングのイベントを邪魔しない。
         pointerEvents: textBoxAddArmed ? "auto" : "none",
       }}
       onClick={handleLayerClick}
@@ -224,59 +511,64 @@ export function TextBoxLayer({
             className={selected ? "pdf-text-box selected" : "pdf-text-box"}
             style={{
               position: "absolute",
-              // 親レイヤーが pointerEvents: none の時でも、
-              // テキストボックス本体だけは選択・編集できるようにする。
               pointerEvents: "auto",
               left: `${box.x}px`,
               top: `${box.y}px`,
               width: `${box.width}px`,
               height: `${box.height}px`,
-              border: selected || !hasText ? "1px solid #000000" : "none",
+              border: selected
+                ? "1.5px solid var(--edge-accent, #4f8cff)"
+                : !hasText
+                  ? "1px dashed rgba(107, 114, 128, 0.6)"
+                  : "none",
+              boxShadow: selected
+                ? "0 0 0 3px rgba(79, 140, 255, 0.16)"
+                : "none",
               background: backgroundColor,
               opacity: box.opacity ?? 1,
               borderRadius: "2px",
               boxSizing: "border-box",
               overflow: "visible",
             }}
-            onMouseDown={(event) => {
-              event.stopPropagation();
+            onPointerDown={(pointerEvent) => {
+              pointerEvent.stopPropagation();
               suppressBackgroundClick();
               selectTextBox(box.id);
             }}
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              suppressBackgroundClick();
-              selectTextBox(box.id);
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
+            onClick={(clickEvent) => {
+              clickEvent.stopPropagation();
               suppressBackgroundClick();
             }}
           >
             {selected && (
               <>
-                <div
-                  className="pdf-text-box-move-grip"
-                  onPointerDown={(event) => startMove(event, box)}
-                  title="ドラッグして移動"
-                >
-                  ⠿
-                </div>
-
+                {(["n", "s", "e", "w"] as const).map((edge) => (
+                  <div
+                    key={edge}
+                    className={`pdf-text-box-move-frame pdf-text-box-move-frame-${edge}`}
+                    onPointerDown={(pointerEvent) =>
+                      startMove(pointerEvent, box)
+                    }
+                    title="ドラッグして移動"
+                    role="button"
+                    aria-label="テキストボックスを移動"
+                  />
+                ))}
                 <button
                   type="button"
                   className="pdf-text-box-delete-button"
-                  onPointerDown={(event) => {
-                    event.stopPropagation();
+                  onPointerDown={(pointerEvent) => {
+                    pointerEvent.stopPropagation();
                     suppressBackgroundClick();
                   }}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
+                  onClick={(clickEvent) => {
+                    clickEvent.preventDefault();
+                    clickEvent.stopPropagation();
                     suppressBackgroundClick();
                     removeTextBox(box.id);
                   }}
                   title="削除"
+                  aria-label="テキストボックスを削除"
                 >
                   ×
                 </button>
@@ -285,6 +577,7 @@ export function TextBoxLayer({
 
             <textarea
               value={box.text}
+              aria-label="PDFテキストボックス"
               style={{
                 width: "100%",
                 height: "100%",
@@ -306,53 +599,53 @@ export function TextBoxLayer({
                 fontFamily:
                   "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
               }}
-              onPointerDown={(event) => {
-                event.stopPropagation();
+              onPointerDown={(pointerEvent) => {
+                pointerEvent.stopPropagation();
                 suppressBackgroundClick();
                 selectTextBox(box.id);
               }}
-              onMouseDown={(event) => {
-                event.stopPropagation();
-                suppressBackgroundClick();
-                selectTextBox(box.id);
-              }}
-              onClick={(event) => {
-                event.stopPropagation();
+              onClick={(clickEvent) => {
+                clickEvent.stopPropagation();
                 suppressBackgroundClick();
               }}
               onFocus={() => {
                 suppressBackgroundClick();
                 selectTextBox(box.id);
               }}
-              onChange={(event) => {
-                updateTextBox(box.id, {
-                  text: event.target.value,
-                });
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.currentTarget.blur();
+              onChange={(changeEvent) =>
+                updateTextBox(box.id, { text: changeEvent.target.value })
+              }
+              onKeyDown={(keyEvent) => {
+                if (keyEvent.key === "Escape") {
+                  keyEvent.currentTarget.blur();
                   selectTextBox(null);
                   cancelTextBoxAdd();
                 }
 
                 if (
-                  event.key === "Delete" &&
-                  (event.ctrlKey || event.metaKey)
+                  keyEvent.key === "Delete" &&
+                  (keyEvent.ctrlKey || keyEvent.metaKey)
                 ) {
-                  event.preventDefault();
+                  keyEvent.preventDefault();
                   removeTextBox(box.id);
                 }
               }}
             />
 
-            {selected && (
-              <div
-                className="pdf-text-box-resize-handle"
-                onPointerDown={(event) => startResize(event, box)}
-                title="ドラッグしてサイズ変更"
-              />
-            )}
+            {selected &&
+              RESIZE_HANDLES.map(({ direction, cursor }) => (
+                <div
+                  key={direction}
+                  className={`pdf-text-box-resize-handle pdf-text-box-resize-handle-${direction}`}
+                  style={{ cursor }}
+                  onPointerDown={(pointerEvent) =>
+                    startResize(pointerEvent, box, direction)
+                  }
+                  title="ドラッグしてサイズ変更"
+                  role="button"
+                  aria-label={`テキストボックスのサイズを変更 (${direction})`}
+                />
+              ))}
           </div>
         );
       })}

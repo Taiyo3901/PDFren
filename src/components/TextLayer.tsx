@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { pdfjsLib } from "../lib/pdfjs";
+import { buildPdfTextItems } from "../pdf/textItemsFromContent";
 import type { PdfTextItem } from "../types/pdf";
 
 type TextLayerProps = {
@@ -10,16 +10,47 @@ type TextLayerProps = {
   onItems?: (page: number, items: PdfTextItem[]) => void;
 };
 
-type PositionedTextItem = {
-  str: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  fontName?: string;
-  fontFamily?: string;
-  isBold?: boolean;
-};
+/*
+ * A shared offscreen canvas for measuring how wide the browser would
+ * naturally render a span's text at a given font/size, reused across every
+ * span/page instead of allocating a new canvas per render.
+ */
+let measureContext: CanvasRenderingContext2D | null = null;
+
+function getMeasureContext(): CanvasRenderingContext2D | null {
+  if (measureContext) return measureContext;
+  if (typeof document === "undefined") return null;
+
+  const canvas = document.createElement("canvas");
+  measureContext = canvas.getContext("2d");
+  return measureContext;
+}
+
+/*
+ * PDF fonts are frequently embedded subsets named like "ABCDEF+TimesNewRomanPSMT"
+ * - the 6-letter tag is a PDF-internal subset identifier the browser has no
+ * knowledge of. Strip it and fall back to a generic family that at least
+ * matches the general typeface category, so the browser substitutes a font
+ * with roughly similar glyph metrics instead of the page default.
+ */
+function resolveCssFontFamily(fontFamily?: string): string {
+  const raw = (fontFamily ?? "").replace(/^[A-Z]{6}\+/, "").trim();
+
+  if (!raw) return "sans-serif";
+
+  const lower = raw.toLowerCase();
+  const escaped = raw.replace(/"/g, '\\"');
+
+  if (/(mincho|serif|times|georgia|garamond|cambria|book)/.test(lower)) {
+    return `"${escaped}", serif`;
+  }
+
+  if (/(courier|mono|consolas|menlo|typewriter)/.test(lower)) {
+    return `"${escaped}", monospace`;
+  }
+
+  return `"${escaped}", sans-serif`;
+}
 
 function getTextContentSignature(textContent: any): string {
   const items = textContent?.items as any[] | undefined;
@@ -32,20 +63,6 @@ function getTextContentSignature(textContent: any): string {
   const last = String(items[items.length - 1]?.str ?? "");
 
   return `${items.length}:${first}:${last}`;
-}
-
-function isBoldFont(fontName?: string, fontFamily?: string): boolean {
-  const source = `${fontName ?? ""} ${fontFamily ?? ""}`.toLowerCase();
-
-  return (
-    source.includes("bold") ||
-    source.includes("black") ||
-    source.includes("heavy") ||
-    source.includes("semibold") ||
-    source.includes("demibold") ||
-    source.includes("medium") ||
-    source.includes("gothic")
-  );
 }
 
 export function TextLayer({
@@ -98,70 +115,9 @@ export function TextLayer({
 
     container.innerHTML = "";
 
-    const rawItems = textContent.items as any[];
-    const styles = textContent.styles ?? {};
-
-    const positionedItems: PositionedTextItem[] = rawItems
-      .filter((item) => {
-        return typeof item.str === "string" && item.str.trim().length > 0;
-      })
-      .map((item) => {
-        const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
-
-        const x = tx[4];
-        const baselineY = tx[5];
-
-        const height =
-          Math.hypot(tx[2], tx[3]) ||
-          Math.abs((item.height ?? 10) * viewport.scale) ||
-          10;
-
-        const width =
-          Math.abs((item.width ?? 0) * viewport.scale) ||
-          Math.max(String(item.str).length * height * 0.5, 1);
-
-        const fontName =
-          typeof item.fontName === "string" ? item.fontName : undefined;
-
-        const styleInfo = fontName ? styles[fontName] : undefined;
-
-        const fontFamily =
-          typeof styleInfo?.fontFamily === "string"
-            ? styleInfo.fontFamily
-            : undefined;
-
-        return {
-          str: String(item.str),
-          x,
-          y: baselineY - height,
-          width,
-          height,
-          fontName,
-          fontFamily,
-          isBold: isBoldFont(fontName, fontFamily),
-        };
-      })
-      .sort((a, b) => {
-        const yDiff = a.y - b.y;
-
-        if (Math.abs(yDiff) > 3) {
-          return yDiff;
-        }
-
-        return a.x - b.x;
-      });
-
-    const exportedItems: PdfTextItem[] = positionedItems.map((item) => ({
-      str: item.str,
-      x: item.x,
-      y: item.y,
-      width: item.width,
-      height: item.height,
-      page: pageNumber,
-      fontName: item.fontName,
-      fontFamily: item.fontFamily,
-      isBold: item.isBold,
-    }));
+    const positionedItems = buildPdfTextItems(textContent, viewport, pageNumber);
+    const exportedItems = positionedItems;
+    const measureCtx = getMeasureContext();
 
     const fragment = document.createDocumentFragment();
 
@@ -171,21 +127,46 @@ export function TextLayer({
       span.textContent = item.str;
       span.dataset.pdfText = "true";
 
+      const fontFamily = resolveCssFontFamily(item.fontFamily);
+      const fontWeight = item.isBold ? "bold" : "normal";
+      const fontSize = Math.max(item.height, 1);
+
       span.style.position = "absolute";
       span.style.left = `${item.x}px`;
       span.style.top = `${item.y}px`;
-      span.style.width = `${Math.max(item.width, 1)}px`;
-      span.style.height = `${Math.max(item.height, 1)}px`;
-      span.style.fontSize = `${item.height}px`;
+      span.style.height = `${fontSize}px`;
+      span.style.fontSize = `${fontSize}px`;
+      span.style.fontFamily = fontFamily;
+      span.style.fontWeight = fontWeight;
       span.style.lineHeight = "1";
       span.style.whiteSpace = "pre";
-      span.style.overflow = "hidden";
       span.style.display = "block";
       span.style.transformOrigin = "0 0";
       span.style.userSelect = "text";
       span.style.webkitUserSelect = "text";
       span.style.pointerEvents = "auto";
       span.style.cursor = "text";
+
+      /*
+       * The browser rarely has the PDF's exact embedded font, so the
+       * natural rendered width of the substituted font almost never matches
+       * the PDF's real glyph-run width. Without correcting for this, spans
+       * either clip the visible text (when the substitute renders wider) or
+       * sit misaligned from the glyphs painted on the canvas underneath
+       * (when narrower). Match pdf.js's own text layer technique: measure
+       * the natural width and squeeze/stretch it horizontally to fit.
+       */
+      if (item.width > 0 && measureCtx) {
+        measureCtx.font = `${fontWeight === "bold" ? "bold " : ""}${fontSize}px ${fontFamily}`;
+        const naturalWidth = measureCtx.measureText(item.str).width;
+
+        if (naturalWidth > 0) {
+          const scaleX = item.width / naturalWidth;
+          if (Number.isFinite(scaleX) && scaleX > 0.1 && scaleX < 10) {
+            span.style.transform = `scaleX(${scaleX})`;
+          }
+        }
+      }
 
       if (debug) {
         span.style.color = item.isBold ? "blue" : "red";

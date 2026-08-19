@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { PaneId } from "../types/pdf";
+import { rotatePointClockwise } from "../pdf/rotateGeometry";
 
 export type DrawPoint = {
   x: number;
@@ -30,7 +31,14 @@ type PdfDrawingState = {
   undoStroke: (pane?: PaneId, page?: number) => void;
   clearStrokes: (pane?: PaneId, page?: number) => void;
   clearPaneStrokes: (pane: PaneId) => void;
+  restorePaneStrokes: (pane: PaneId, strokes: DrawStroke[]) => void;
   swapPaneStrokes: () => void;
+  rotatePageStrokes90: (
+    pane: PaneId,
+    page: number,
+    containerHeight: number
+  ) => void;
+  removePageAndShiftStrokes: (pane: PaneId, deletedPage: number) => void;
 };
 
 export const usePdfDrawingStore = create<PdfDrawingState>((set) => ({
@@ -102,12 +110,52 @@ export const usePdfDrawingStore = create<PdfDrawingState>((set) => ({
     }));
   },
 
+  restorePaneStrokes: (pane, strokes) => {
+    set((state) => ({
+      strokes: [
+        ...state.strokes.filter((stroke) => stroke.pane !== pane),
+        ...strokes,
+      ],
+    }));
+  },
+
   swapPaneStrokes: () => {
     set((state) => ({
       strokes: state.strokes.map((stroke) => ({
         ...stroke,
         pane: stroke.pane === "left" ? "right" : "left",
       })),
+    }));
+  },
+
+  rotatePageStrokes90: (pane, page, containerHeight) => {
+    set((state) => {
+      if (containerHeight <= 0) return state;
+
+      return {
+        strokes: state.strokes.map((stroke) => {
+          if (stroke.pane !== pane || stroke.page !== page) return stroke;
+
+          return {
+            ...stroke,
+            points: stroke.points.map((point) =>
+              rotatePointClockwise(point, containerHeight)
+            ),
+          };
+        }),
+      };
+    });
+  },
+
+  removePageAndShiftStrokes: (pane, deletedPage) => {
+    set((state) => ({
+      strokes: state.strokes
+        .filter((stroke) => stroke.pane !== pane || stroke.page !== deletedPage)
+        .map((stroke) =>
+          stroke.pane === pane && stroke.page > deletedPage
+            ? { ...stroke, page: stroke.page - 1 }
+            : stroke
+        ),
     }));
   },
 }));

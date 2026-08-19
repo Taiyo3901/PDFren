@@ -1,5 +1,10 @@
 import { create } from "zustand";
-import type { PaneId, PdfPageViewportInfo, PdfTextBox } from "../types/pdf";
+import type {
+  PaneId,
+  PdfPageViewportInfo,
+  PdfTextBox,
+} from "../types/pdf";
+import { rotateRectClockwise } from "../pdf/rotateGeometry";
 
 type PdfTextBoxState = {
   textBoxAddArmed: boolean;
@@ -12,10 +17,27 @@ type PdfTextBoxState = {
   updateTextBox: (id: string, patch: Partial<PdfTextBox>) => void;
   removeTextBox: (id: string) => void;
   clearPaneTextBoxes: (pane: PaneId) => void;
+  restorePaneTextBoxes: (pane: PaneId, boxes: PdfTextBox[]) => void;
   swapPaneTextBoxes: () => void;
   selectTextBox: (id: string | null) => void;
   setViewportInfo: (info: PdfPageViewportInfo) => void;
+  scalePageTextBoxes: (
+    pane: PaneId,
+    page: number,
+    previousViewport: PdfPageViewportInfo,
+    nextViewport: PdfPageViewportInfo
+  ) => void;
+  rotatePageTextBoxes90: (
+    pane: PaneId,
+    page: number,
+    containerHeight: number
+  ) => void;
+  removePageAndShiftTextBoxes: (pane: PaneId, deletedPage: number) => void;
 };
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
   textBoxAddArmed: false,
@@ -23,8 +45,16 @@ export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
   textBoxes: [],
   viewportInfos: [],
 
-  armTextBoxAdd: () => set({ textBoxAddArmed: true, selectedTextBoxId: null }),
-  cancelTextBoxAdd: () => set({ textBoxAddArmed: false }),
+  armTextBoxAdd: () =>
+    set({
+      textBoxAddArmed: true,
+      selectedTextBoxId: null,
+    }),
+
+  cancelTextBoxAdd: () =>
+    set({
+      textBoxAddArmed: false,
+    }),
 
   addTextBox: (box) =>
     set((state) => ({
@@ -43,7 +73,8 @@ export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
   removeTextBox: (id) =>
     set((state) => ({
       textBoxes: state.textBoxes.filter((box) => box.id !== id),
-      selectedTextBoxId: state.selectedTextBoxId === id ? null : state.selectedTextBoxId,
+      selectedTextBoxId:
+        state.selectedTextBoxId === id ? null : state.selectedTextBoxId,
     })),
 
   clearPaneTextBoxes: (pane) =>
@@ -52,6 +83,14 @@ export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
       viewportInfos: state.viewportInfos.filter((info) => info.pane !== pane),
       selectedTextBoxId: null,
       textBoxAddArmed: false,
+    })),
+
+  restorePaneTextBoxes: (pane, boxes) =>
+    set((state) => ({
+      textBoxes: [
+        ...state.textBoxes.filter((box) => box.pane !== pane),
+        ...boxes,
+      ],
     })),
 
   swapPaneTextBoxes: () =>
@@ -68,15 +107,103 @@ export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
       textBoxAddArmed: false,
     })),
 
-  selectTextBox: (id) => set({ selectedTextBoxId: id, textBoxAddArmed: false }),
+  selectTextBox: (id) =>
+    set({
+      selectedTextBoxId: id,
+      textBoxAddArmed: false,
+    }),
 
   setViewportInfo: (info) =>
     set((state) => ({
       viewportInfos: [
         ...state.viewportInfos.filter(
-          (current) => !(current.pane === info.pane && current.page === info.page)
+          (current) =>
+            !(current.pane === info.pane && current.page === info.page)
         ),
         info,
       ],
+    })),
+
+  scalePageTextBoxes: (pane, page, previousViewport, nextViewport) =>
+    set((state) => {
+      if (
+        previousViewport.width <= 0 ||
+        previousViewport.height <= 0 ||
+        nextViewport.width <= 0 ||
+        nextViewport.height <= 0
+      ) {
+        return state;
+      }
+
+      const scaleX = nextViewport.width / previousViewport.width;
+      const scaleY = nextViewport.height / previousViewport.height;
+      const fontScale = (scaleX + scaleY) / 2;
+
+      return {
+        textBoxes: state.textBoxes.map((box) => {
+          if (box.pane !== pane || box.page !== page) return box;
+
+          const width = Math.max(1, box.width * scaleX);
+          const height = Math.max(1, box.height * scaleY);
+
+          return {
+            ...box,
+            x: clamp(
+              box.x * scaleX,
+              0,
+              Math.max(0, nextViewport.width - width)
+            ),
+            y: clamp(
+              box.y * scaleY,
+              0,
+              Math.max(0, nextViewport.height - height)
+            ),
+            width,
+            height,
+            fontSize: Math.max(1, box.fontSize * fontScale),
+          };
+        }),
+        viewportInfos: [
+          ...state.viewportInfos.filter(
+            (info) => !(info.pane === pane && info.page === page)
+          ),
+          nextViewport,
+        ],
+      };
+    }),
+
+  rotatePageTextBoxes90: (pane, page, containerHeight) =>
+    set((state) => {
+      if (containerHeight <= 0) return state;
+
+      return {
+        textBoxes: state.textBoxes.map((box) => {
+          if (box.pane !== pane || box.page !== page) return box;
+
+          const rotated = rotateRectClockwise(box, containerHeight);
+          return { ...box, ...rotated };
+        }),
+        viewportInfos: state.viewportInfos.filter(
+          (info) => !(info.pane === pane && info.page === page)
+        ),
+      };
+    }),
+
+  removePageAndShiftTextBoxes: (pane, deletedPage) =>
+    set((state) => ({
+      textBoxes: state.textBoxes
+        .filter((box) => box.pane !== pane || box.page !== deletedPage)
+        .map((box) =>
+          box.pane === pane && box.page > deletedPage
+            ? { ...box, page: box.page - 1 }
+            : box
+        ),
+      viewportInfos: state.viewportInfos
+        .filter((info) => !(info.pane === pane && info.page === deletedPage))
+        .map((info) =>
+          info.pane === pane && info.page > deletedPage
+            ? { ...info, page: info.page - 1 }
+            : info
+        ),
     })),
 }));

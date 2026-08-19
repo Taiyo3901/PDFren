@@ -299,6 +299,10 @@ copy extension\manifest.json dist\
 copy extension\background.js dist\
 ```
 
+```bash
+xcopy /E /I /Y extension\icons dist\icons
+```
+
 macOS / Linux の場合：
 
 ```bash
@@ -307,6 +311,10 @@ cp extension/manifest.json dist/
 
 ```bash
 cp extension/background.js dist/
+```
+
+```bash
+cp -r extension/icons dist/icons
 ```
 
 ### 6. Chromeへ読み込み

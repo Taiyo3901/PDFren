@@ -100,23 +100,7 @@ function getFontSignal(items: PdfTextItem[]): {
     };
   }
 
-  const boldCount = items.filter((item) => {
-    if (item.isBold) {
-      return true;
-    }
-
-    const source = `${item.fontName ?? ""} ${item.fontFamily ?? ""}`.toLowerCase();
-
-    return (
-      source.includes("bold") ||
-      source.includes("black") ||
-      source.includes("heavy") ||
-      source.includes("semibold") ||
-      source.includes("demibold") ||
-      source.includes("medium") ||
-      source.includes("gothic")
-    );
-  }).length;
+  const boldCount = items.filter((item) => item.isBold).length;
 
   return {
     boldRatio: boldCount / items.length,

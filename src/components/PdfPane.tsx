@@ -11,6 +11,9 @@ import { PdfPage, type PdfPageRenderCompleteEvent } from "./PdfPage";
 import type { PaneId, PdfTextItem } from "../types/pdf";
 import { useViewerStore } from "../store/viewerStore";
 import { buildPdfTextItems } from "../pdf/textItemsFromContent";
+import { loadEmbeddedOutline } from "../pdf/embeddedOutline";
+import { registerPaneScrollContainer } from "../pdf/paneScrollRegistry";
+import type { OutlineItem } from "../types/pdf";
 
 export type PdfPaneZoomPreview = {
   requestId: number;
@@ -28,6 +31,7 @@ type PdfPaneProps = {
   zoomPreview?: PdfPaneZoomPreview | null;
   onZoomPreviewCommitted?: (pane: PaneId, requestId: number) => void;
   onTextItems: (pane: PaneId, page: number, items: PdfTextItem[]) => void;
+  onEmbeddedOutline?: (pane: PaneId, items: OutlineItem[]) => void;
 };
 
 type ScrollAnchor = {
@@ -57,9 +61,75 @@ const TEXT_LAYER_RADIUS = 1;
 const OBSERVER_ROOT_MARGIN = "120% 0px";
 const PAGE_VERTICAL_MARGIN = 32;
 const PAGE_HORIZONTAL_MARGIN = 32;
+const ZOOM_COMMIT_FALLBACK_MS = 500;
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
+}
+
+type ScrollSpaceBox = {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+};
+
+/*
+ * Position of an element inside the pane's scroll coordinate space - the same
+ * space container.scrollTop / container.scrollLeft are expressed in.
+ *
+ * offsetTop/offsetLeft on their own are not usable here: both
+ * .pdf-pages-content and .pdf-page-wrapper are "position: relative", so a
+ * page's offsetParent is its own wrapper and its offsetTop is only the ~16px
+ * page margin. Mixing that with container.scrollTop made every zoom anchor
+ * collapse towards the top of the document, which is why zooming jumped back
+ * to page 1. Walking the offsetParent chain up to the container gives the real
+ * distance, and unlike getBoundingClientRect it is not distorted by the CSS
+ * transform used for the zoom preview.
+ */
+function getScrollSpaceBox(
+  element: HTMLElement,
+  container: HTMLElement
+): ScrollSpaceBox {
+  let top = 0;
+  let left = 0;
+  let node: HTMLElement | null = element;
+  let reachedContainer = false;
+
+  while (node) {
+    if (node === container) {
+      reachedContainer = true;
+      break;
+    }
+
+    top += node.offsetTop;
+    left += node.offsetLeft;
+    node = node.offsetParent as HTMLElement | null;
+  }
+
+  if (!reachedContainer) {
+    // The container is not a positioned ancestor - fall back to rect math.
+    const containerRect = container.getBoundingClientRect();
+    const elementRect = element.getBoundingClientRect();
+
+    top = elementRect.top - containerRect.top + container.scrollTop;
+    left = elementRect.left - containerRect.left + container.scrollLeft;
+  }
+
+  return {
+    top: top - container.clientTop,
+    left: left - container.clientLeft,
+    width: element.offsetWidth,
+    height: element.offsetHeight,
+  };
+}
+
+function getMaxScrollTop(container: HTMLElement): number {
+  return Math.max(0, container.scrollHeight - container.clientHeight);
+}
+
+function getMaxScrollLeft(container: HTMLElement): number {
+  return Math.max(0, container.scrollWidth - container.clientWidth);
 }
 
 function getReadableErrorMessage(error: unknown): string {
@@ -105,6 +175,7 @@ export function PdfPane({
   zoomPreview = null,
   onZoomPreviewCommitted,
   onTextItems,
+  onEmbeddedOutline,
 }: PdfPaneProps) {
   const paneState = useViewerStore((state) => state.panes[pane]);
   const setTotalPages = useViewerStore((state) => state.setTotalPages);
@@ -289,6 +360,25 @@ export function PdfPane({
   }, [pane, paneState.pdfUrl, setTotalPages]);
 
   /*
+   * The document's own bookmark tree, if it has one. It is far more accurate
+   * than anything the heuristic pass can infer from the text layer, so it is
+   * read once per document and handed to the parent, which prefers it.
+   */
+  useEffect(() => {
+    if (!pdf || !onEmbeddedOutline) return;
+
+    let cancelled = false;
+
+    void loadEmbeddedOutline(pdf, pane).then((items) => {
+      if (!cancelled) onEmbeddedOutline(pane, items);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onEmbeddedOutline, pane, pdf]);
+
+  /*
    * The visible text layer only extracts pages that are rendered, so search,
    * outline, and formula detection used to only "see" pages the user had
    * already scrolled past. Extract every page's text in the background (at
@@ -395,25 +485,16 @@ export function PdfPane({
     const pageElement = pageRefs.current[page];
     if (!pageElement) return latestStableAnchorRef.current;
 
+    const box = getScrollSpaceBox(pageElement, container as HTMLElement);
     const centerXInPage =
-      container.scrollLeft +
-      container.clientWidth / 2 -
-      pageElement.offsetLeft;
+      container.scrollLeft + container.clientWidth / 2 - box.left;
     const centerYInPage =
-      container.scrollTop +
-      container.clientHeight / 2 -
-      pageElement.offsetTop;
+      container.scrollTop + container.clientHeight / 2 - box.top;
 
     return {
       page,
-      ratioX:
-        pageElement.offsetWidth > 0
-          ? clampNumber(centerXInPage / pageElement.offsetWidth, 0, 1)
-          : 0.5,
-      ratioY:
-        pageElement.offsetHeight > 0
-          ? clampNumber(centerYInPage / pageElement.offsetHeight, 0, 1)
-          : 0,
+      ratioX: box.width > 0 ? clampNumber(centerXInPage / box.width, 0, 1) : 0.5,
+      ratioY: box.height > 0 ? clampNumber(centerYInPage / box.height, 0, 1) : 0,
     };
   }, [fullscreenMode, getDominantVisiblePage, pdf]);
 
@@ -468,21 +549,14 @@ export function PdfPane({
       const contentElement =
         pageElement.querySelector<HTMLElement>("[data-page]") ?? pageElement;
 
-      const xInPage =
-        container.scrollLeft + viewportX - contentElement.offsetLeft;
-      const yInPage =
-        container.scrollTop + viewportY - contentElement.offsetTop;
+      const box = getScrollSpaceBox(contentElement, container as HTMLElement);
+      const xInPage = container.scrollLeft + viewportX - box.left;
+      const yInPage = container.scrollTop + viewportY - box.top;
 
       return {
         page,
-        ratioX:
-          contentElement.offsetWidth > 0
-            ? clampNumber(xInPage / contentElement.offsetWidth, 0, 1)
-            : 0.5,
-        ratioY:
-          contentElement.offsetHeight > 0
-            ? clampNumber(yInPage / contentElement.offsetHeight, 0, 1)
-            : 0,
+        ratioX: box.width > 0 ? clampNumber(xInPage / box.width, 0, 1) : 0.5,
+        ratioY: box.height > 0 ? clampNumber(yInPage / box.height, 0, 1) : 0,
         viewportX,
         viewportY,
       };
@@ -498,18 +572,16 @@ export function PdfPane({
       const pageElement = pageRefs.current[pageNumber];
       if (!container || !pageElement) return false;
 
-      const maxLeft = Math.max(
-        0,
-        container.scrollWidth - container.clientWidth
-      );
-      const targetLeft =
-        pageElement.offsetLeft +
-        pageElement.offsetWidth / 2 -
-        container.clientWidth / 2;
+      const box = getScrollSpaceBox(pageElement, container as HTMLElement);
+      const targetLeft = box.left + box.width / 2 - container.clientWidth / 2;
 
       container.scrollTo({
-        top: pageElement.offsetTop,
-        left: clampNumber(targetLeft, 0, maxLeft),
+        top: clampNumber(box.top, 0, getMaxScrollTop(container as HTMLElement)),
+        left: clampNumber(
+          targetLeft,
+          0,
+          getMaxScrollLeft(container as HTMLElement)
+        ),
         behavior,
       });
 
@@ -533,24 +605,21 @@ export function PdfPane({
       const pageElement = pageRefs.current[anchor.page];
       if (!container || !pageElement) return;
 
+      const box = getScrollSpaceBox(pageElement, container as HTMLElement);
       const targetLeft =
-        pageElement.offsetLeft +
-        pageElement.offsetWidth * anchor.ratioX -
-        container.clientWidth / 2;
+        box.left + box.width * anchor.ratioX - container.clientWidth / 2;
       const targetTop =
-        pageElement.offsetTop +
-        pageElement.offsetHeight * anchor.ratioY -
-        container.clientHeight / 2;
+        box.top + box.height * anchor.ratioY - container.clientHeight / 2;
 
       container.scrollLeft = clampNumber(
         targetLeft,
         0,
-        Math.max(0, container.scrollWidth - container.clientWidth)
+        getMaxScrollLeft(container as HTMLElement)
       );
       container.scrollTop = clampNumber(
         targetTop,
         0,
-        Math.max(0, container.scrollHeight - container.clientHeight)
+        getMaxScrollTop(container as HTMLElement)
       );
       latestStableAnchorRef.current = getScrollAnchor();
     },
@@ -568,24 +637,19 @@ export function PdfPane({
       const contentElement =
         pageElement.querySelector<HTMLElement>("[data-page]") ?? pageElement;
 
-      const targetLeft =
-        contentElement.offsetLeft +
-        contentElement.offsetWidth * anchor.ratioX -
-        anchor.viewportX;
-      const targetTop =
-        contentElement.offsetTop +
-        contentElement.offsetHeight * anchor.ratioY -
-        anchor.viewportY;
+      const box = getScrollSpaceBox(contentElement, container as HTMLElement);
+      const targetLeft = box.left + box.width * anchor.ratioX - anchor.viewportX;
+      const targetTop = box.top + box.height * anchor.ratioY - anchor.viewportY;
 
       container.scrollLeft = clampNumber(
         targetLeft,
         0,
-        Math.max(0, container.scrollWidth - container.clientWidth)
+        getMaxScrollLeft(container as HTMLElement)
       );
       container.scrollTop = clampNumber(
         targetTop,
         0,
-        Math.max(0, container.scrollHeight - container.clientHeight)
+        getMaxScrollTop(container as HTMLElement)
       );
       latestStableAnchorRef.current = getScrollAnchor();
     },
@@ -593,30 +657,68 @@ export function PdfPane({
   );
 
   useEffect(() => {
-    if (!zoomPreview || fullscreenMode) return;
+    if (fullscreenMode) return;
 
-    const pointerAnchor = getPointerScrollAnchor(
-      zoomPreview.clientX,
-      zoomPreview.clientY
-    );
+    /*
+     * The parent cancels a preview when something else takes over (page jump,
+     * pane swap, Escape). Drop the CSS preview and fall back to the committed
+     * scale, otherwise the pane would stay visually scaled forever.
+     */
+    if (!zoomPreview) {
+      if (pendingZoomRequestIdRef.current === null) return;
 
-    if (pointerAnchor) {
-      pointerZoomAnchorRef.current = pointerAnchor;
+      pendingZoomRequestIdRef.current = null;
+      pendingZoomTargetScaleRef.current = null;
+      pointerZoomAnchorRef.current = null;
+      setActiveZoomPreview(null);
+      setLayoutScale(effectiveScale);
+      return;
+    }
+
+    /*
+     * Only the first wheel tick of a gesture may measure the anchor. Later
+     * ticks arrive while .pdf-pages-content is already CSS-scaled by the
+     * preview, so the pointer would map to a different content point and the
+     * view would drift away from where the user started zooming.
+     */
+    if (!pointerZoomAnchorRef.current) {
+      const pointerAnchor = getPointerScrollAnchor(
+        zoomPreview.clientX,
+        zoomPreview.clientY
+      );
+
+      if (pointerAnchor) {
+        pointerZoomAnchorRef.current = pointerAnchor;
+      }
     }
 
     pendingZoomRequestIdRef.current = zoomPreview.requestId;
     pendingZoomTargetScaleRef.current = zoomPreview.targetScale;
     setActiveZoomPreview(zoomPreview);
     suppressPageDetectUntilRef.current = Date.now() + 500;
-  }, [fullscreenMode, getPointerScrollAnchor, zoomPreview]);
+  }, [effectiveScale, fullscreenMode, getPointerScrollAnchor, zoomPreview]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !basePageSize) return;
 
     const updateFitAndShrinkIfNeeded = () => {
+      /*
+       * clientWidth includes the pane's own padding, so fitting against it
+       * produced a page marginally wider than the visible area. That is
+       * invisible while the pane clips, but fullscreen now scrolls and the
+       * overflow would show up as a page that never quite fits.
+       */
+      const paneStyle = window.getComputedStyle(container);
+      const horizontalPadding =
+        (parseFloat(paneStyle.paddingLeft) || 0) +
+        (parseFloat(paneStyle.paddingRight) || 0);
+
       const availableWidth =
-        container.clientWidth - PANE_HORIZONTAL_PADDING - AUTO_FIT_MARGIN;
+        container.clientWidth -
+        horizontalPadding -
+        PANE_HORIZONTAL_PADDING -
+        AUTO_FIT_MARGIN;
       const availableHeight =
         container.clientHeight - PANE_VERTICAL_PADDING - AUTO_FIT_MARGIN;
 
@@ -936,6 +1038,69 @@ export function PdfPane({
     [onZoomPreviewCommitted, pane, restorePointerScrollAnchor]
   );
 
+  /*
+   * Safety net for the wheel-zoom handshake. The CSS preview is normally
+   * dropped once the anchor page reports a render at the new scale; if that
+   * render never arrives (page unmounted, render failed) the pane would stay
+   * stuck on the old geometry, so commit the new scale anyway.
+   */
+  useEffect(() => {
+    if (pendingZoomRequestIdRef.current === null) return;
+
+    const timer = window.setTimeout(() => {
+      const requestId = pendingZoomRequestIdRef.current;
+      const targetScale = pendingZoomTargetScaleRef.current;
+
+      if (requestId === null || targetScale === null) return;
+      if (
+        Math.abs(targetScale - latestUserScaleRef.current) >
+        PREVIEW_SCALE_EPSILON
+      ) {
+        return;
+      }
+
+      const anchor = pointerZoomAnchorRef.current;
+
+      setLayoutScale(targetScale);
+      setActiveZoomPreview(null);
+
+      window.requestAnimationFrame(() => {
+        restorePointerScrollAnchor(anchor);
+        pointerZoomAnchorRef.current = null;
+        pendingZoomRequestIdRef.current = null;
+        pendingZoomTargetScaleRef.current = null;
+        pendingScaleAnchorRef.current = null;
+        suppressPageDetectUntilRef.current = Date.now() + 350;
+        onZoomPreviewCommitted?.(pane, requestId);
+      });
+    }, ZOOM_COMMIT_FALLBACK_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    onZoomPreviewCommitted,
+    pane,
+    paneState.userScale,
+    restorePointerScrollAnchor,
+  ]);
+
+  /*
+   * Fullscreen fits the page to the pane width, so a portrait page is taller
+   * than the viewport and has to be scrollable. Start every page at its top
+   * instead of inheriting the previous page's scroll offset.
+   */
+  useEffect(() => {
+    if (!fullscreenMode || !pdf) return;
+
+    const container = containerRef.current;
+    if (!container) return;
+
+    container.scrollTop = 0;
+    container.scrollLeft = Math.max(
+      0,
+      (container.scrollWidth - container.clientWidth) / 2
+    );
+  }, [fullscreenMode, layoutScale, paneState.pageNumber, pdf]);
+
   const updateDominantVisiblePage = useCallback(() => {
     if (
       !pdf ||
@@ -976,17 +1141,17 @@ export function PdfPane({
 
   if (!paneState.pdfUrl) {
     return (
-      <section className="pdf-pane empty-pane" data-pane-id={pane}>
-        <div>PDFが読み込まれていません</div>
+      <section className="pdf-pane is-empty" data-pane-id={pane}>
+        <p className="pane-placeholder">PDFが読み込まれていません</p>
       </section>
     );
   }
 
   if (loadError) {
     return (
-      <section className="pdf-pane empty-pane" data-pane-id={pane}>
-        <div>
-          <h3>PDF読み込みエラー</h3>
+      <section className="pdf-pane is-empty" data-pane-id={pane}>
+        <div className="pane-error">
+          <h3>PDFを開けませんでした</h3>
           <pre>{loadError}</pre>
         </div>
       </section>
@@ -995,8 +1160,11 @@ export function PdfPane({
 
   if (!pdf || !basePageSize) {
     return (
-      <section className="pdf-pane empty-pane" data-pane-id={pane}>
-        <div>PDFを読み込み中...</div>
+      <section className="pdf-pane is-empty" data-pane-id={pane}>
+        <p className="pane-placeholder">
+          <span className="spinner" aria-hidden="true" />
+          読み込み中…
+        </p>
       </section>
     );
   }
@@ -1036,20 +1204,25 @@ export function PdfPane({
 
   return (
     <section
-      ref={containerRef}
+      ref={(element) => {
+        containerRef.current = element;
+        registerPaneScrollContainer(pane, element);
+      }}
       className={isActive ? "pdf-pane active-pane" : "pdf-pane"}
       data-pane-id={pane}
       data-zoom-preview={activeZoomPreview ? "true" : "false"}
       onScroll={handleScroll}
     >
-      <div className="pane-status">
-        {pane === "left" ? "左" : "右"} / p.{paneState.pageNumber} /{" "}
-        {paneState.totalPages} /{" "}
-        {Math.round(
-          (activeZoomPreview?.targetScale ?? effectiveScale) * 100
-        )}
-        %
-      </div>
+      {/*
+        Page number and zoom now live in the pane's own toolbar. Fullscreen
+        hides that toolbar behind a hover affordance, so a minimal read-only
+        indicator stands in for it there.
+      */}
+      {fullscreenMode && (
+        <div className="pane-hud">
+          {paneState.pageNumber} / {paneState.totalPages}
+        </div>
+      )}
 
       <div
         ref={pagesContentRef}

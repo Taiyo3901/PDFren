@@ -2447,11 +2447,34 @@ html[data-sidebar-textbox="true"]
   break-after: page;
 }
 
+/* Nothing follows the last page, and break-after there adds a blank sheet. */
+.pdfren-print-page:last-child {
+  break-after: auto;
+}
+
 .pdfren-print-page img {
   display: block;
 }
 
+/*
+ * A zero page margin is what removes Chrome's own header and footer - the
+ * document title, date, source URL and page counter that are not part of the
+ * PDF but show up in the print preview. The rendered page images already
+ * carry the document's own margins.
+ */
+@page {
+  size: auto;
+  margin: 0;
+}
+
 @media print {
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
   body > *:not(#pdfren-print-root) {
     display: none !important;
   }
@@ -2461,4 +2484,59 @@ html[data-sidebar-textbox="true"]
     position: static;
     background: #ffffff;
   }
+
+  /*
+   * One PDF page per sheet, centred and never cropped, whatever paper size
+   * and orientation the user picks in the print dialog.
+   */
+  .pdfren-print-page {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .pdfren-print-page img {
+    width: auto !important;
+    height: auto !important;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    image-rendering: auto;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* =========================================================
+   Fullscreen: scrollable pages
+
+   Fullscreen fits a page to the pane width, so a portrait page is taller than
+   the screen and its bottom used to be unreachable. The pane scrolls
+   vertically instead of clipping, and "safe center" keeps a page that does fit
+   centred without pushing an oversized one out of the scrollable area.
+========================================================= */
+
+.viewer-area.fullscreen-mode .pdf-pane {
+  overflow-x: auto;
+  overflow-y: auto;
+  justify-content: safe center;
+  align-items: safe center;
+  scroll-behavior: auto;
+}
+
+.viewer-area.fullscreen-mode .pdf-pages-content {
+  max-height: none;
+  align-items: safe center;
+  justify-content: safe center;
+  flex: 0 0 auto;
+}
+
+.viewer-area.fullscreen-mode .pdf-page-wrapper {
+  max-height: none;
+  flex: 0 0 auto;
+  /* The 32px gutter of the scrolling reader is not wanted on a single page. */
+  min-width: 0 !important;
 }

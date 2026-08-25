@@ -1,7 +1,39 @@
 import { pdfjsLib } from "../lib/pdfjs";
 
 const PRINT_ROOT_ID = "pdfren-print-root";
-const PRINT_SCALE = 2;
+
+/*
+ * PDF user space is 72 units per inch, so a render scale of N gives 72*N DPI.
+ * The previous fixed scale of 2 (144 DPI) is well below what a printer can
+ * resolve and made text look coarse in the print preview. Every page is held
+ * in memory as a data URL until the print dialog closes, so the target DPI is
+ * lowered for long documents to keep a large job from exhausting memory.
+ */
+const PDF_UNITS_PER_INCH = 72;
+const MAX_PIXELS_PER_PAGE = 9_000_000;
+const JPEG_QUALITY = 0.95;
+const DECODE_TIMEOUT_MS = 200;
+
+function getTargetDpi(pageCount: number): number {
+  if (pageCount <= 30) return 300;
+  if (pageCount <= 100) return 220;
+  return 150;
+}
+
+function getRenderScale(
+  page: any,
+  targetDpi: number,
+): number {
+  const baseViewport = page.getViewport({ scale: 1 });
+  const requested = targetDpi / PDF_UNITS_PER_INCH;
+  const basePixels = baseViewport.width * baseViewport.height;
+
+  if (basePixels <= 0) return requested;
+
+  const budgetScale = Math.sqrt(MAX_PIXELS_PER_PAGE / basePixels);
+
+  return Math.max(1, Math.min(requested, budgetScale));
+}
 
 function getOrCreatePrintRoot(): HTMLDivElement {
   const existing = document.getElementById(PRINT_ROOT_ID);
@@ -19,9 +51,11 @@ function getOrCreatePrintRoot(): HTMLDivElement {
 async function renderPageToDataUrl(
   pdf: any,
   pageNumber: number,
-): Promise<{ dataUrl: string; width: number; height: number }> {
+  targetDpi: number,
+): Promise<{ dataUrl: string }> {
   const page = await pdf.getPage(pageNumber);
-  const viewport = page.getViewport({ scale: PRINT_SCALE });
+  const scale = getRenderScale(page, targetDpi);
+  const viewport = page.getViewport({ scale });
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(viewport.width);
@@ -30,13 +64,20 @@ async function renderPageToDataUrl(
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new Error("Canvasの初期化に失敗しました。");
 
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+
   await page.render({ canvasContext: context, viewport }).promise;
 
-  return {
-    dataUrl: canvas.toDataURL("image/jpeg", 0.92),
-    width: viewport.width,
-    height: viewport.height,
-  };
+  const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
+
+  // Release the backing store immediately; a whole document's worth of
+  // full-resolution canvases would otherwise stay alive until GC runs.
+  canvas.width = 0;
+  canvas.height = 0;
+  page.cleanup?.();
+
+  return { dataUrl };
 }
 
 /*
@@ -59,26 +100,40 @@ export async function printPdfBytes(
 
   const pdf = await loadingTask.promise;
   const root = getOrCreatePrintRoot();
+  const targetDpi = getTargetDpi(pdf.numPages);
 
   try {
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-      const { dataUrl, width, height } = await renderPageToDataUrl(
-        pdf,
-        pageNumber,
-      );
+      const { dataUrl } = await renderPageToDataUrl(pdf, pageNumber, targetDpi);
 
       const pageDiv = document.createElement("div");
       pageDiv.className = "pdfren-print-page";
 
+      /*
+       * No width/height attributes: the stylesheet fits the image to the sheet
+       * from its intrinsic (full render resolution) size, so the printer gets
+       * every rendered pixel instead of a downsampled copy.
+       */
       const image = document.createElement("img");
       image.src = dataUrl;
-      image.width = width;
-      image.height = height;
-      image.style.width = "100%";
-      image.style.height = "auto";
+      image.alt = "";
 
       pageDiv.appendChild(image);
       root.appendChild(pageDiv);
+
+      /*
+       * The print container is display:none, so the image is never painted
+       * before printing starts. Decoding it up front makes the bitmap ready by
+       * the time the print preview asks for it. It is only an optimisation, and
+       * decode() can stall for an image that is not being rendered, so it is
+       * raced against a short timeout rather than awaited outright.
+       */
+      await Promise.race([
+        image.decode().catch(() => undefined),
+        new Promise((resolve) =>
+          window.setTimeout(resolve, DECODE_TIMEOUT_MS),
+        ),
+      ]);
 
       onProgress?.(pageNumber, pdf.numPages);
       await new Promise((resolve) => window.setTimeout(resolve, 0));

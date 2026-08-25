@@ -39,7 +39,7 @@ export function buildPdfTextItems(
     .filter(
       (item) => typeof item.str === "string" && item.str.trim().length > 0,
     )
-    .map((item) => {
+    .map((item, index) => {
       const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
 
       const x = tx[4];
@@ -64,6 +64,7 @@ export function buildPdfTextItems(
 
       const textItem: PdfTextItem = {
         str: String(item.str),
+        order: index,
         x,
         y: baselineY - height,
         width,

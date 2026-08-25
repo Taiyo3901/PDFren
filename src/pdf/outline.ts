@@ -1,5 +1,6 @@
 import type { OutlineItem, PaneId, PdfTextItem, TextLine } from "../types/pdf";
 import { buildTextLines, getMedian, normalizeText } from "./textLayout";
+import type { FontResolver } from "./fontRegistry";
 
 const ENGLISH_COMMON_HEADINGS = [
   "abstract",
@@ -89,22 +90,42 @@ function isMathLikeLine(text: string): boolean {
   return false;
 }
 
-function getFontSignal(items: PdfTextItem[]): {
+/*
+ * Weight and "is this mathematics" for a line.
+ *
+ * The PdfTextItem.isBold flag is inferred from the family that
+ * getTextContent() reports, which for an embedded font is only the generic
+ * fallback ("serif" / "sans-serif") - it can never say "bold". The real
+ * PostScript name and weight flags arrive separately once a page has been
+ * rendered, so the resolver is the accurate source and isBold is kept only as
+ * a fallback for pages whose fonts have not been resolved yet.
+ */
+function getFontSignal(
+  items: PdfTextItem[],
+  fonts?: FontResolver
+): {
   boldRatio: number;
   hasBold: boolean;
+  mathRatio: number;
 } {
   if (items.length === 0) {
-    return {
-      boldRatio: 0,
-      hasBold: false,
-    };
+    return { boldRatio: 0, hasBold: false, mathRatio: 0 };
   }
 
-  const boldCount = items.filter((item) => item.isBold).length;
+  let boldCount = 0;
+  let mathCount = 0;
+
+  for (const item of items) {
+    const info = fonts?.get(item.fontName) ?? null;
+
+    if (info ? info.bold : item.isBold) boldCount += 1;
+    if (info?.isMath) mathCount += 1;
+  }
 
   return {
     boldRatio: boldCount / items.length,
     hasBold: boldCount > 0,
+    mathRatio: mathCount / items.length,
   };
 }
 
@@ -284,12 +305,21 @@ function scoreHeadingLine(params: {
   pageMinY: number;
   pageMaxY: number;
   medianHeight: number;
+  fonts?: FontResolver;
 }): number {
-  const { text, line, pageMinX, pageMaxX, pageMinY, pageMaxY, medianHeight } =
-    params;
+  const {
+    text,
+    line,
+    pageMinX,
+    pageMaxX,
+    pageMinY,
+    pageMaxY,
+    medianHeight,
+    fonts,
+  } = params;
 
   const normalized = normalizeHeadingText(text);
-  const fontSignal = getFontSignal(line.items);
+  const fontSignal = getFontSignal(line.items, fonts);
   const columnWidth = Math.max(1, pageMaxX - pageMinX);
   const relativeX = (line.x - pageMinX) / columnWidth;
 
@@ -311,6 +341,8 @@ function scoreHeadingLine(params: {
 
   if (normalized.length >= 4 && normalized.length <= 70) score += 1;
 
+  // A line typeset in math fonts is an equation, never a heading.
+  if (fontSignal.mathRatio >= 0.3) score -= 12;
   if (isMathLikeLine(normalized)) score -= 12;
   if (isProbablyPageNumber(normalized)) score -= 10;
   if (isProbablyHeaderOrFooter(line.y, pageMinY, pageMaxY)) score -= 5;
@@ -325,9 +357,17 @@ function scoreHeadingLine(params: {
   return score;
 }
 
+/*
+ * Heuristic headings inferred from the text layer.
+ *
+ * This is the fallback path: when the PDF ships its own bookmark tree that is
+ * used instead, because it is authoritative. Only documents without bookmarks
+ * reach this code.
+ */
 export function extractOutlineItems(
   pane: PaneId,
-  items: PdfTextItem[]
+  items: PdfTextItem[],
+  fonts?: FontResolver
 ): OutlineItem[] {
   const lines = buildTextLines(items);
 
@@ -363,6 +403,7 @@ export function extractOutlineItems(
       pageMinY: stats.minY,
       pageMaxY: stats.maxY,
       medianHeight: stats.medianHeight,
+      fonts,
     });
 
     if (score < 5) {

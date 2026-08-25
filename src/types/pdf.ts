@@ -10,6 +10,13 @@ export type PdfRect = {
 
 export type PdfTextItem = {
   str: string;
+  /*
+   * Position of this run in the page's content stream. Runs belonging to the
+   * same text object - one PowerPoint text box, one column of a paper - are
+   * emitted consecutively, so a jump in this number is strong evidence that
+   * two runs come from unrelated blocks even when they share a visual row.
+   */
+  order?: number;
   x: number;
   y: number;
   width: number;

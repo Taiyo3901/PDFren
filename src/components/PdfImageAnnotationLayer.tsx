@@ -6,6 +6,10 @@ import type {
 } from "../types/pdf";
 import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
+import {
+  getAnnotationViewport,
+  setAnnotationViewport,
+} from "../pdf/annotationViewportRegistry";
 
 export type PdfImageAnnotationLayerProps = {
   pane: PaneId;
@@ -279,7 +283,6 @@ export function PdfImageAnnotationLayer({
   viewportWidth,
   viewportHeight,
 }: PdfImageAnnotationLayerProps) {
-  const previousViewportRef = useRef<PdfPageViewportInfo | null>(null);
   const pageKeyRef = useRef(`${pane}:${pageNumber}`);
   const interactionCleanupRef = useRef<(() => void) | null>(null);
   const animationFrameRef = useRef<number | null>(null);
@@ -366,14 +369,20 @@ export function PdfImageAnnotationLayer({
     }
   }, [croppingId, selectedImageAnnotationId]);
 
+  /*
+   * Same baseline handling as TextBoxLayer: the viewport the annotations are
+   * currently expressed in lives in the shared registry, so a pane swap moves
+   * it along with the annotations instead of triggering a bogus rescale.
+   */
   useEffect(() => {
     const pageKey = `${pane}:${pageNumber}`;
     if (pageKeyRef.current !== pageKey) {
       pageKeyRef.current = pageKey;
-      previousViewportRef.current = null;
       setTrimPreview(null);
       setCroppingId(null);
     }
+
+    if (safeViewportWidth <= 0 || safeViewportHeight <= 0) return;
 
     const nextViewport: PdfPageViewportInfo = {
       pane,
@@ -381,29 +390,25 @@ export function PdfImageAnnotationLayer({
       width: safeViewportWidth,
       height: safeViewportHeight,
     };
-    const previousViewport = previousViewportRef.current;
+    const baseline = getAnnotationViewport("image", pane, pageNumber);
 
     if (
-      previousViewport &&
-      previousViewport.width > 0 &&
-      previousViewport.height > 0 &&
-      nextViewport.width > 0 &&
-      nextViewport.height > 0 &&
-      (Math.abs(previousViewport.width - nextViewport.width) >
+      baseline &&
+      (Math.abs(baseline.width - nextViewport.width) >
         VIEWPORT_CHANGE_EPSILON ||
-        Math.abs(previousViewport.height - nextViewport.height) >
+        Math.abs(baseline.height - nextViewport.height) >
           VIEWPORT_CHANGE_EPSILON)
     ) {
       scalePageImageAnnotations(
         pane,
         pageNumber,
-        previousViewport,
+        { pane, page: pageNumber, ...baseline },
         nextViewport,
       );
       setTrimPreview(null);
     }
 
-    previousViewportRef.current = nextViewport;
+    setAnnotationViewport("image", pane, pageNumber, nextViewport);
   }, [
     pageNumber,
     pane,

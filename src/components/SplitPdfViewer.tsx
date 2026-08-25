@@ -1,7 +1,13 @@
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Sidebar } from "./Sidebar";
+import { AppBar } from "./AppBar";
+import { SidePanel } from "./SidePanel";
+import { PaneToolbar } from "./PaneToolbar";
+import { HelpDialog } from "./HelpDialog";
 import { PdfPane, type PdfPaneZoomPreview } from "./PdfPane";
+import { Icon } from "./icons";
+import { useUiStore, resolveTheme } from "../store/uiStore";
+import { useWorkspaceActions } from "../hooks/useWorkspaceActions";
 import { useViewerStore } from "../store/viewerStore";
 import { useHighlightStore } from "../store/highlightStore";
 import { usePdfSourceStore } from "../store/pdfSourceStore";
@@ -10,6 +16,15 @@ import { usePdfDrawingStore } from "../store/pdfDrawingStore";
 import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
 import { loadPdfBytesFromUrl } from "../pdf/loadPdfBytesFromUrl";
+import {
+  clearPaneAnnotationViewports,
+  swapAnnotationViewports,
+} from "../pdf/annotationViewportRegistry";
+import {
+  canPaneScroll,
+  getPaneScrollStep,
+  scrollPaneBy,
+} from "../pdf/paneScrollRegistry";
 import type {
   FormulaCandidate,
   OutlineItem,
@@ -18,6 +33,7 @@ import type {
 } from "../types/pdf";
 import { extractFormulaCandidates } from "../pdf/formula";
 import { extractOutlineItems } from "../pdf/outline";
+import { createFontResolver, useFontRegistry } from "../pdf/fontRegistry";
 import {
   buildUrlFileKey,
   loadPaneSession,
@@ -28,6 +44,8 @@ type TextItemsByPane = {
   left: PdfTextItem[];
   right: PdfTextItem[];
 };
+
+type OutlineByPane = Record<PaneId, OutlineItem[]>;
 
 type ZoomPreviewByPane = Record<PaneId, PdfPaneZoomPreview | null>;
 type TimerByPane = Record<PaneId, number | null>;
@@ -87,6 +105,7 @@ export function SplitPdfViewer() {
   const setUserScale = useViewerStore((state) => state.setUserScale);
   const jumpToPage = useViewerStore((state) => state.jumpToPage);
   const swapPanes = useViewerStore((state) => state.swapPanes);
+  const swapFileKeys = usePdfSourceStore((state) => state.swapFileKeys);
 
   const setPdfBytes = usePdfSourceStore((state) => state.setPdfBytes);
   const swapPdfBytes = usePdfSourceStore((state) => state.swapPdfBytes);
@@ -137,10 +156,16 @@ export function SplitPdfViewer() {
     right: panes.right.userScale,
   });
 
-  const [debugTextLayer, setDebugTextLayer] = useState(false);
+  const debugTextLayer = useUiStore((state) => state.debugTextLayer);
+  const toggleDebugTextLayer = useUiStore((state) => state.toggleDebugTextLayer);
+  const activePane = useUiStore((state) => state.activePane);
+  const setActivePane = useUiStore((state) => state.setActivePane);
+  const setActivePanel = useUiStore((state) => state.setActivePanel);
+  const theme = useUiStore((state) => state.theme);
+  const helpOpen = useUiStore((state) => state.helpOpen);
+  const setHelpOpen = useUiStore((state) => state.setHelpOpen);
+
   const [splitRatio, setSplitRatio] = useState(50);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
-  const [activePane, setActivePane] = useState<PaneId>("left");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomPreviewByPane, setZoomPreviewByPane] = useState<ZoomPreviewByPane>(
     createEmptyZoomPreviewState,
@@ -149,6 +174,14 @@ export function SplitPdfViewer() {
     left: [],
     right: [],
   });
+  const [embeddedOutlineByPane, setEmbeddedOutlineByPane] =
+    useState<OutlineByPane>({ left: [], right: [] });
+
+  /*
+   * Real font metadata only becomes known as pages render, so heading and
+   * formula detection have to be recomputed when new fonts are learned.
+   */
+  const fontVersion = useFontRegistry((state) => state.version);
 
   const hasLeftPdf = Boolean(panes.left.pdfUrl);
   const hasRightPdf = Boolean(panes.right.pdfUrl);
@@ -334,6 +367,21 @@ export function SplitPdfViewer() {
   );
 
   useEffect(() => {
+    const applyTheme = () => {
+      document.documentElement.dataset.theme = resolveTheme(theme);
+    };
+
+    applyTheme();
+
+    if (theme !== "system") return;
+
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    media?.addEventListener("change", applyTheme);
+
+    return () => media?.removeEventListener("change", applyTheme);
+  }, [theme]);
+
+  useEffect(() => {
     const handleFullscreenChange = () => {
       const viewerArea = viewerAreaRef.current;
       setIsFullscreen(document.fullscreenElement === viewerArea);
@@ -379,10 +427,14 @@ export function SplitPdfViewer() {
    * Once a pane's page count is known, restore the last saved page/zoom/
    * annotations for this exact file (matched by name+size, or by URL for
    * extension-redirected PDFs). Each fileKey is only ever restored once per
-   * load, tracked in restoredFileKeyRef, so it does not fight further user
-   * edits on every re-render.
+   * session, so it does not fight further user edits on every re-render.
+   *
+   * The set is keyed by fileKey rather than by pane on purpose: swapping the
+   * panes moves the file keys across, and a pane-keyed guard would then treat
+   * the incoming file as unrestored and overwrite the annotations that were
+   * just swapped in with whatever was last written to storage.
    */
-  const restoredFileKeyRef = useRef<Partial<Record<PaneId, string>>>({});
+  const restoredFileKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     (["left", "right"] as const).forEach((pane) => {
@@ -390,12 +442,19 @@ export function SplitPdfViewer() {
       const totalPages = panes[pane].totalPages;
 
       if (!fileKey || totalPages <= 0) return;
-      if (restoredFileKeyRef.current[pane] === fileKey) return;
+      if (restoredFileKeysRef.current.has(fileKey)) return;
 
-      restoredFileKeyRef.current[pane] = fileKey;
+      restoredFileKeysRef.current.add(fileKey);
       const session = loadPaneSession(fileKey);
       if (!session) return;
 
+      /*
+       * Restored annotations are already expressed in the saved zoom level's
+       * coordinates, so drop any baseline measured before the restore. The
+       * first viewport seen afterwards becomes the new baseline and nothing
+       * gets rescaled twice.
+       */
+      clearPaneAnnotationViewports(pane);
       setUserScale(pane, session.userScale);
       jumpToPage(pane, session.pageNumber);
       restorePaneTextBoxes(pane, session.textBoxes);
@@ -430,7 +489,7 @@ export function SplitPdfViewer() {
       (["left", "right"] as const).forEach((pane) => {
         const fileKey = fileKeyByPane[pane];
         if (!fileKey) return;
-        if (restoredFileKeyRef.current[pane] !== fileKey) return;
+        if (!restoredFileKeysRef.current.has(fileKey)) return;
 
         savePaneSession(fileKey, {
           pageNumber: panes[pane].pageNumber,
@@ -569,27 +628,55 @@ export function SplitPdfViewer() {
           return;
         }
 
-        if (event.key === "Enter" || event.key === "ArrowDown") {
+        if (event.key === "Enter" || event.key === "Backspace") {
           prevent();
           clearHighlight();
           clearOutlineHighlight();
-          moveActivePanePage(1);
+          moveActivePanePage(event.key === "Enter" ? 1 : -1);
           return;
         }
 
-        if (event.key === "Backspace" || event.key === "ArrowUp") {
-          prevent();
-          clearHighlight();
-          clearOutlineHighlight();
-          moveActivePanePage(-1);
-          return;
+        /*
+         * Fullscreen fits the page to the pane width, so a portrait page runs
+         * off the bottom of the screen. The arrow keys scroll within the
+         * current page; page navigation stays on Enter / Backspace. When the
+         * page fits entirely there is nothing to scroll, so the vertical keys
+         * fall back to page navigation instead of doing nothing at all.
+         */
+        const isVerticalArrow =
+          event.key === "ArrowDown" || event.key === "ArrowUp";
+        const isHorizontalArrow =
+          event.key === "ArrowRight" || event.key === "ArrowLeft";
+
+        if (isVerticalArrow || isHorizontalArrow) {
+          const scrollPane = getEffectivePane();
+
+          if (scrollPane) {
+            const axis = isVerticalArrow ? "vertical" : "horizontal";
+            const forward =
+              event.key === "ArrowDown" || event.key === "ArrowRight";
+
+            prevent();
+            setActivePane(scrollPane);
+
+            if (canPaneScroll(scrollPane, axis)) {
+              const step = getPaneScrollStep(scrollPane, axis);
+              scrollPaneBy(scrollPane, axis, forward ? step : -step);
+            } else if (isVerticalArrow) {
+              clearHighlight();
+              clearOutlineHighlight();
+              moveActivePanePage(forward ? 1 : -1);
+            }
+
+            return;
+          }
         }
       }
 
       if (isCtrlOrMeta && event.key.toLowerCase() === "f") {
         prevent();
         clearOutlineHighlight();
-        setIsSidebarCollapsed(false);
+        setActivePanel("search");
         window.setTimeout(
           () => window.dispatchEvent(new CustomEvent("pdf-viewer-open-search")),
           0,
@@ -715,17 +802,19 @@ export function SplitPdfViewer() {
         cancelAllZoomPreviews();
         swapPanes();
         swapPdfBytes();
+        swapFileKeys();
         swapPaneTextBoxes();
         swapPaneStrokes();
         swapBlankPane();
         swapPaneImageAnnotations();
+        swapAnnotationViewports();
         return;
       }
 
       if (event.key.toLowerCase() === "d") {
         prevent();
         clearHighlight();
-        setDebugTextLayer((value) => !value);
+        toggleDebugTextLayer();
         return;
       }
 
@@ -748,6 +837,7 @@ export function SplitPdfViewer() {
     jumpToPage,
     swapPanes,
     swapPdfBytes,
+    swapFileKeys,
     swapPaneTextBoxes,
     swapPaneStrokes,
     swapBlankPane,
@@ -756,7 +846,17 @@ export function SplitPdfViewer() {
     clearOutlineHighlight,
     isFullscreen,
     moveActivePanePage,
+    setActivePane,
+    setActivePanel,
+    toggleDebugTextLayer,
   ]);
+
+  const handleEmbeddedOutline = useCallback(
+    (pane: PaneId, items: OutlineItem[]) => {
+      setEmbeddedOutlineByPane((previous) => ({ ...previous, [pane]: items }));
+    },
+    [],
+  );
 
   const handleTextItems = useCallback(
     (pane: PaneId, page: number, items: PdfTextItem[]) => {
@@ -788,6 +888,7 @@ export function SplitPdfViewer() {
           "left",
           panes.left.pageNumber,
           textItemsByPane.left,
+          createFontResolver("left"),
         ),
       );
     }
@@ -798,12 +899,14 @@ export function SplitPdfViewer() {
           "right",
           panes.right.pageNumber,
           textItemsByPane.right,
+          createFontResolver("right"),
         ),
       );
     }
 
     return result;
   }, [
+    fontVersion,
     hasLeftPdf,
     hasRightPdf,
     panes.left.pageNumber,
@@ -813,15 +916,32 @@ export function SplitPdfViewer() {
   ]);
 
   const outlineItems = useMemo<OutlineItem[]>(() => {
-    return [
-      ...extractOutlineItems("left", textItemsByPane.left),
-      ...extractOutlineItems("right", textItemsByPane.right),
-    ].sort((a, b) => {
+    /*
+     * A PDF's own bookmark tree is authoritative, so it wins whenever the
+     * document has one. The heuristic pass over the text layer only fills in
+     * for documents that ship without bookmarks.
+     */
+    const forPane = (pane: PaneId) =>
+      embeddedOutlineByPane[pane].length > 0
+        ? embeddedOutlineByPane[pane]
+        : extractOutlineItems(
+            pane,
+            textItemsByPane[pane],
+            createFontResolver(pane),
+          );
+
+    return [...forPane("left"), ...forPane("right")].sort((a, b) => {
       if (a.pane !== b.pane) return a.pane === "left" ? -1 : 1;
       if (a.page !== b.page) return a.page - b.page;
       return a.rect.y - b.rect.y;
     });
-  }, [textItemsByPane.left, textItemsByPane.right]);
+  }, [
+    embeddedOutlineByPane,
+    fontVersion,
+    textItemsByPane.left,
+    textItemsByPane.right,
+    textItemsByPane,
+  ]);
 
   const handleDividerPointerDown = (
     event: React.PointerEvent<HTMLDivElement>,
@@ -872,83 +992,113 @@ export function SplitPdfViewer() {
           className="split-divider"
           onPointerDown={handleDividerPointerDown}
           onDoubleClick={resetDivider}
-          title="ドラッグで左右幅調整 / ダブルクリックで50:50"
+          title="ドラッグで左右の幅を調整 / ダブルクリックで50:50に戻す"
         />,
       );
     }
 
     nodes.push(
-      <PdfPane
-        key={pane}
-        pane={pane}
-        debugTextLayer={debugTextLayer}
-        isActive={isFullscreen ? activePane === pane : false}
-        fullscreenMode={isFullscreen}
-        zoomPreview={zoomPreviewByPane[pane]}
-        onZoomPreviewCommitted={handleZoomPreviewCommitted}
-        onTextItems={handleTextItems}
-      />,
+      <section key={pane} className="pane-column" data-pane-id={pane}>
+        <PaneToolbar pane={pane} />
+
+        <PdfPane
+          pane={pane}
+          debugTextLayer={debugTextLayer}
+          isActive={isFullscreen ? activePane === pane : false}
+          fullscreenMode={isFullscreen}
+          zoomPreview={zoomPreviewByPane[pane]}
+          onZoomPreviewCommitted={handleZoomPreviewCommitted}
+          onTextItems={handleTextItems}
+          onEmbeddedOutline={handleEmbeddedOutline}
+        />
+      </section>,
     );
 
     return nodes;
   });
 
   return (
-    <div
-      ref={appRootRef}
-      className={[
-        "app-layout",
-        isSidebarCollapsed ? "sidebar-collapsed" : "sidebar-expanded",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
-      <Sidebar
-        formulas={formulas}
-        outlineItems={outlineItems}
-        textItemsByPane={textItemsByPane}
-        debugTextLayer={debugTextLayer}
+    <div ref={appRootRef} className="app">
+      <AppBar
         isFullscreen={isFullscreen}
         canUseFullscreen={canUseFullscreen}
-        collapsed={isSidebarCollapsed}
-        onToggleSidebar={() => {
-          clearOutlineHighlight();
-          setIsSidebarCollapsed(true);
-        }}
-        onToggleDebugTextLayer={() => {
-          clearHighlight();
-          setDebugTextLayer((value) => !value);
-        }}
         onToggleFullscreen={toggleFullscreen}
       />
 
-      <main
-        ref={viewerAreaRef}
-        className={
-          isSplitMode
-            ? isFullscreen
-              ? "viewer-area split-mode fullscreen-mode"
-              : "viewer-area split-mode"
-            : isFullscreen
-              ? "viewer-area single-mode fullscreen-mode"
-              : "viewer-area single-mode"
-        }
-        style={
-          isSplitMode
-            ? {
-                gridTemplateColumns: `minmax(0, ${splitRatio}fr) 8px minmax(0, ${
-                  100 - splitRatio
-                }fr)`,
-              }
-            : undefined
-        }
-      >
-        {visiblePanes.length === 0 && (
-          <div className="no-pdf-message">PDFを読み込んでください</div>
-        )}
+      <div className="app-body">
+        <SidePanel
+          formulas={formulas}
+          outlineItems={outlineItems}
+          textItemsByPane={textItemsByPane}
+        />
 
-        {renderedPaneNodes}
-      </main>
+        <main
+          ref={viewerAreaRef}
+          className={[
+            "viewer",
+            isSplitMode ? "is-split" : "is-single",
+            isFullscreen ? "is-fullscreen" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          style={
+            isSplitMode
+              ? {
+                  gridTemplateColumns: `minmax(0, ${splitRatio}fr) 10px minmax(0, ${
+                    100 - splitRatio
+                  }fr)`,
+                }
+              : undefined
+          }
+        >
+          {visiblePanes.length === 0 ? <EmptyWorkspace /> : renderedPaneNodes}
+        </main>
+      </div>
+
+      {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+    </div>
+  );
+}
+
+/*
+ * First-run state. The old build dropped the user into an empty dark canvas
+ * with a one-line "PDFを読み込んでください" label and no way to act on it; the
+ * primary action now lives right where the attention is.
+ */
+function EmptyWorkspace() {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { openFile } = useWorkspaceActions();
+
+  return (
+    <div className="empty-workspace">
+      <div className="empty-workspace-card">
+        <span className="empty-workspace-mark" aria-hidden="true">
+          <Icon name="folder-open" size={26} />
+        </span>
+
+        <h1>PDFを開いてはじめる</h1>
+        <p>
+          論文などのPDFを、左右2画面・検索・注釈つきで読むためのビューアです。
+          ChromeでPDFのリンクやファイルを開いたときも、自動でここに表示されます。
+        </p>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf"
+          className="visually-hidden"
+          onChange={(event) => void openFile("left", event)}
+        />
+
+        <button
+          type="button"
+          className="btn btn-primary btn-lg"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Icon name="folder-open" />
+          <span>PDFを開く</span>
+        </button>
+      </div>
     </div>
   );
 }

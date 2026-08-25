@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { PaneId, PdfPageViewportInfo, PdfTextBox } from "../types/pdf";
 import { usePdfTextBoxStore } from "../store/pdfTextBoxStore";
+import {
+  getAnnotationViewport,
+  setAnnotationViewport,
+} from "../pdf/annotationViewportRegistry";
 
 type ResizeDirection = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
@@ -67,8 +71,6 @@ export function TextBoxLayer({
   viewportHeight,
 }: TextBoxLayerProps) {
   const suppressBackgroundClickUntilRef = useRef(0);
-  const previousViewportRef = useRef<PdfPageViewportInfo | null>(null);
-  const pageKeyRef = useRef(`${pane}:${pageNumber}`);
   const interactionCleanupRef = useRef<(() => void) | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const pendingUpdateRef = useRef<{
@@ -155,14 +157,13 @@ export function TextBoxLayer({
   /*
    * PdfPage commits its new viewport only after the back-buffer canvas has
    * completed. Scale all text boxes in one store action at that same commit.
+   *
+   * The baseline comes from the shared registry rather than a local ref, so it
+   * follows the text boxes when the panes are swapped instead of rescaling
+   * them against the viewport of the PDF that just left this pane.
    */
   useEffect(() => {
-    const pageKey = `${pane}:${pageNumber}`;
-
-    if (pageKeyRef.current !== pageKey) {
-      pageKeyRef.current = pageKey;
-      previousViewportRef.current = null;
-    }
+    if (safeViewport.width <= 0 || safeViewport.height <= 0) return;
 
     const nextViewport: PdfPageViewportInfo = {
       pane,
@@ -170,25 +171,26 @@ export function TextBoxLayer({
       width: safeViewport.width,
       height: safeViewport.height,
     };
-    const previousViewport = previousViewportRef.current;
+    const baseline = getAnnotationViewport("textbox", pane, pageNumber);
 
     if (
-      previousViewport &&
-      previousViewport.width > 0 &&
-      previousViewport.height > 0 &&
-      nextViewport.width > 0 &&
-      nextViewport.height > 0 &&
-      (Math.abs(previousViewport.width - nextViewport.width) >
+      baseline &&
+      (Math.abs(baseline.width - nextViewport.width) >
         VIEWPORT_CHANGE_EPSILON ||
-        Math.abs(previousViewport.height - nextViewport.height) >
+        Math.abs(baseline.height - nextViewport.height) >
           VIEWPORT_CHANGE_EPSILON)
     ) {
-      scalePageTextBoxes(pane, pageNumber, previousViewport, nextViewport);
-    } else {
+      scalePageTextBoxes(
+        pane,
+        pageNumber,
+        { pane, page: pageNumber, ...baseline },
+        nextViewport,
+      );
+    } else if (!baseline) {
       setViewportInfo(nextViewport);
     }
 
-    previousViewportRef.current = nextViewport;
+    setAnnotationViewport("textbox", pane, pageNumber, nextViewport);
   }, [
     pageNumber,
     pane,
@@ -207,9 +209,13 @@ export function TextBoxLayer({
 
       if (
         target.closest(".pdf-text-box") ||
-        target.closest(".textbox-settings-card") ||
-        target.closest(".floating-sidebar") ||
-        target.closest(".sidebar")
+        // Chrome surfaces: clicking a control that acts on the selected box
+        // (its settings panel, the rail, a menu) must not deselect it first.
+        target.closest(".panel") ||
+        target.closest(".rail") ||
+        target.closest(".app-bar") ||
+        target.closest(".menu") ||
+        target.closest(".pane-toolbar")
       ) {
         return;
       }

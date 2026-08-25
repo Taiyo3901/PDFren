@@ -13,6 +13,7 @@ import { FreehandDrawLayer } from "./FreehandDrawLayer";
 import { PdfAreaSelectionLayer } from "./PdfAreaSelectionLayer";
 import { PdfImageAnnotationLayer } from "./PdfImageAnnotationLayer";
 import type { PaneId, PdfTextItem } from "../types/pdf";
+import { recordFontsForPage } from "../pdf/fontRegistry";
 
 export type PdfPageRenderCompleteEvent = {
   pane: PaneId;
@@ -277,6 +278,31 @@ function PdfPageComponent({
       }
     };
   }, [pdf, pageNumber, scale, shouldRender]);
+
+  /*
+   * Real font metadata only reaches the main thread once the page's operator
+   * list has been built, which rendering does. Harvest it as soon as both the
+   * render and the text content are in, so heading and formula detection can
+   * tell body text, bold headings and mathematics apart.
+   */
+  useEffect(() => {
+    if (!committedRender || !textContent) return;
+
+    let cancelled = false;
+
+    void pdf
+      .getPage(pageNumber)
+      .then((page: any) => {
+        if (!cancelled) recordFontsForPage(pane, page, textContent);
+      })
+      .catch(() => {
+        // A page that went away mid-flight simply contributes no font data.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [committedRender, pane, pageNumber, pdf, textContent]);
 
   const activeCanvas = committedRender?.slot ?? activeCanvasSlotRef.current;
   const viewport = committedRender?.viewport ?? null;

@@ -1,0 +1,1283 @@
+<title>PDFren</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@600&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+
+<style>
+  /* ============================================================
+     Tokens — light is the base; the dark paths redefine only
+     these values, so no component rule lives inside a theme block.
+     ============================================================ */
+  :root {
+    --ground: #f7f8fa;
+    --sheet: #ffffff;
+    --sunken: #eef0f4;
+    --ink: #14171c;
+    --ink-soft: #4d5563;
+    --ink-faint: #7b8494;
+    --rule: rgba(20, 23, 28, 0.12);
+    --rule-firm: rgba(20, 23, 28, 0.22);
+    --accent: #1d4ed8;
+    --accent-wash: rgba(29, 78, 216, 0.08);
+    --caution: #a3560b;
+    --caution-wash: rgba(163, 86, 11, 0.09);
+    --good: #14714a;
+    --shadow: 0 1px 2px rgba(20, 23, 28, 0.05), 0 10px 30px rgba(20, 23, 28, 0.07);
+
+    --serif: "Shippori Mincho B1", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
+    --sans: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+    --measure: 40em;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #0d0f13;
+      --sheet: #14171c;
+      --sunken: #1b1f26;
+      --ink: #e7eaf0;
+      --ink-soft: #a8b1c0;
+      --ink-faint: #78818f;
+      --rule: rgba(255, 255, 255, 0.12);
+      --rule-firm: rgba(255, 255, 255, 0.24);
+      --accent: #7aa7ff;
+      --accent-wash: rgba(122, 167, 255, 0.13);
+      --caution: #e0a458;
+      --caution-wash: rgba(224, 164, 88, 0.13);
+      --good: #58c295;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 12px 34px rgba(0, 0, 0, 0.45);
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground: #0d0f13;
+    --sheet: #14171c;
+    --sunken: #1b1f26;
+    --ink: #e7eaf0;
+    --ink-soft: #a8b1c0;
+    --ink-faint: #78818f;
+    --rule: rgba(255, 255, 255, 0.12);
+    --rule-firm: rgba(255, 255, 255, 0.24);
+    --accent: #7aa7ff;
+    --accent-wash: rgba(122, 167, 255, 0.13);
+    --caution: #e0a458;
+    --caution-wash: rgba(224, 164, 88, 0.13);
+    --good: #58c295;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 12px 34px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.9;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ============================================================ Masthead */
+  .masthead {
+    padding: 72px 28px 44px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--sheet);
+  }
+
+  .masthead-inner { max-width: 1080px; margin: 0 auto; display: grid; gap: 22px; }
+
+  .eyebrow {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    color: var(--accent);
+  }
+
+  .masthead h1 {
+    margin: 0;
+    font-family: var(--serif);
+    font-size: clamp(38px, 6vw, 62px);
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: 0.01em;
+    text-wrap: balance;
+  }
+
+  .masthead h1 .sub {
+    display: block;
+    margin-top: 10px;
+    font-size: clamp(15px, 2vw, 19px);
+    font-weight: 400;
+    color: var(--ink-soft);
+    font-family: var(--sans);
+    letter-spacing: 0;
+  }
+
+  .lede { max-width: var(--measure); margin: 0; color: var(--ink-soft); font-size: 16px; }
+
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 34px;
+    padding-top: 8px;
+    border-top: 1px solid var(--rule);
+    margin-top: 4px;
+  }
+
+  .fact { display: grid; gap: 1px; }
+  .fact dt { font-size: 11px; letter-spacing: 0.09em; color: var(--ink-faint); font-weight: 500; }
+  .fact dd { margin: 0; font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+
+  .repo-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 12px;
+    font-size: 13.5px;
+  }
+
+  .repo-line .lbl { font-size: 11px; letter-spacing: 0.09em; color: var(--ink-faint); font-weight: 500; }
+  .repo-line a { font-family: var(--mono); font-size: 13px; word-break: break-all; }
+
+  /* ============================================================ Frame */
+  .frame {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 0 28px 96px;
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr);
+    gap: 56px;
+    align-items: start;
+  }
+
+  .index { position: sticky; top: 28px; padding-top: 48px; display: grid; gap: 3px; font-size: 12.5px; }
+
+  .index-title {
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    color: var(--ink-faint);
+    font-weight: 700;
+    padding-bottom: 8px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .index a {
+    display: grid;
+    grid-template-columns: 22px 1fr;
+    gap: 4px;
+    padding: 4px 0;
+    color: var(--ink-soft);
+    text-decoration: none;
+    line-height: 1.5;
+    transition: color 120ms ease;
+  }
+
+  .index a:hover { color: var(--accent); }
+  .index a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .index a .n { color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+
+  .doc { padding-top: 48px; display: grid; gap: 64px; min-width: 0; }
+
+  /* ============================================================
+     Sections — the number is a citable address, not decoration
+     ============================================================ */
+  section { display: grid; gap: 20px; scroll-margin-top: 24px; }
+
+  .sec-head {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 8px;
+    align-items: baseline;
+    padding-bottom: 10px;
+    border-bottom: 2px solid var(--ink);
+  }
+
+  .sec-num {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sec-head h2 {
+    margin: 0;
+    font-family: var(--serif);
+    font-size: 25px;
+    font-weight: 600;
+    line-height: 1.35;
+    text-wrap: balance;
+  }
+
+  h3 { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.6; }
+
+  h3 .h3-num {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-faint);
+    margin-right: 8px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  h4 { margin: 0; font-size: 13.5px; font-weight: 700; line-height: 1.7; color: var(--ink); }
+
+  p { margin: 0; max-width: var(--measure); }
+  .sec-body { display: grid; gap: 16px; }
+
+  ul.plain { margin: 0; padding: 0; list-style: none; display: grid; gap: 9px; max-width: var(--measure); }
+  ul.plain > li { position: relative; padding-left: 17px; }
+  ul.plain > li::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 13px;
+    width: 5px;
+    height: 1px;
+    background: var(--rule-firm);
+  }
+
+  strong { font-weight: 700; }
+  code {
+    font-family: var(--mono);
+    font-size: 0.87em;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--sunken);
+    color: var(--ink);
+    word-break: break-word;
+  }
+  a { color: var(--accent); }
+
+  /* ============================================================ Steps */
+  ol.steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+    display: grid;
+    gap: 0;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: var(--sheet);
+    overflow: hidden;
+  }
+
+  ol.steps > li {
+    counter-increment: step;
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr);
+    gap: 14px;
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--rule);
+    break-inside: avoid;
+  }
+
+  ol.steps > li:last-child { border-bottom: none; }
+
+  ol.steps > li::before {
+    content: counter(step);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent);
+    background: var(--accent-wash);
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    line-height: 1;
+    margin-top: 3px;
+  }
+
+  .step-body { display: grid; gap: 9px; min-width: 0; }
+  .step-body > p { max-width: 36em; font-size: 14px; }
+  .step-body .hint { font-size: 12.5px; color: var(--ink-faint); max-width: 36em; }
+
+  /* ============================================================ Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    background: var(--sheet);
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 460px; }
+
+  th, td {
+    text-align: left;
+    padding: 11px 15px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+    line-height: 1.75;
+  }
+
+  thead th {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: var(--ink-faint);
+    font-weight: 700;
+    background: var(--sunken);
+    white-space: nowrap;
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
+  td.key { font-weight: 500; white-space: nowrap; }
+  td.mono { font-family: var(--mono); font-size: 12.5px; }
+
+  /* ============================================================ Notes */
+  .note {
+    display: grid;
+    gap: 0;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: var(--sheet);
+    overflow: hidden;
+    box-shadow: var(--shadow);
+    break-inside: avoid;
+  }
+
+  .note-row {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .note-row:last-child { border-bottom: none; }
+
+  .note-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 2.2;
+    color: var(--ink-faint);
+  }
+
+  .note-row.is-fix .note-label { color: var(--good); }
+  .note-row.is-fix { background: var(--accent-wash); }
+  .note-row p { max-width: 34em; font-size: 14px; }
+
+  /* ============================================================ Stack */
+  .stack { display: grid; gap: 9px; }
+
+  .layer {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    gap: 16px;
+    align-items: center;
+    padding: 13px 16px;
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--accent);
+    border-radius: 5px;
+    background: var(--sheet);
+    break-inside: avoid;
+  }
+
+  .layer-name { font-size: 12.5px; font-weight: 700; line-height: 1.5; }
+  .layer-name small { display: block; font-weight: 400; font-size: 10.5px; color: var(--ink-faint); letter-spacing: 0.04em; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    padding: 3px 9px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-soft);
+    white-space: nowrap;
+  }
+
+  .flow-mark { justify-self: center; color: var(--ink-faint); font-size: 13px; line-height: 1; }
+
+  /* ============================================================ Screen */
+  .screen {
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--sheet);
+    box-shadow: var(--shadow);
+    font-size: 11.5px;
+    break-inside: avoid;
+  }
+
+  .screen-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 13px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--sunken);
+  }
+
+  .screen-bar .brand { font-weight: 700; font-size: 12.5px; }
+  .screen-bar .spacer { flex: 1; }
+  .screen-bar .btns { display: flex; gap: 5px; color: var(--ink-faint); font-family: var(--mono); }
+
+  .screen-body { display: grid; grid-template-columns: 54px 118px minmax(0, 1fr); min-height: 210px; }
+
+  .screen-rail {
+    border-right: 1px solid var(--rule);
+    display: grid;
+    align-content: start;
+    gap: 3px;
+    padding: 8px 5px;
+    text-align: center;
+    color: var(--ink-faint);
+    font-size: 10px;
+  }
+
+  .screen-rail span { padding: 5px 0; border-radius: 4px; line-height: 1.4; }
+  .screen-rail span.on { background: var(--accent-wash); color: var(--accent); font-weight: 700; }
+
+  .screen-panel { border-right: 1px solid var(--rule); padding: 9px 10px; color: var(--ink-faint); display: grid; gap: 6px; align-content: start; }
+  .screen-panel b { color: var(--ink); font-size: 11px; }
+  .screen-panel i { font-style: normal; display: block; height: 6px; border-radius: 3px; background: var(--sunken); }
+
+  .screen-panes { display: grid; grid-template-columns: 1fr 1px 1fr; }
+  .screen-divider { background: var(--rule); }
+  .screen-pane { display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+
+  .screen-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-soft);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .screen-page {
+    margin: 14px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: var(--ground);
+    display: grid;
+    place-items: center;
+    color: var(--ink-faint);
+    font-size: 10.5px;
+    min-height: 96px;
+  }
+
+  .caption { font-size: 12px; color: var(--ink-faint); max-width: var(--measure); }
+
+  /* ============================================================ Callout */
+  .callout {
+    border-left: 3px solid var(--caution);
+    background: var(--caution-wash);
+    padding: 14px 18px;
+    border-radius: 0 5px 5px 0;
+    display: grid;
+    gap: 7px;
+    break-inside: avoid;
+  }
+
+  .callout b { font-size: 12.5px; letter-spacing: 0.03em; color: var(--caution); }
+  .callout p { font-size: 13.5px; max-width: 36em; }
+
+  .callout.is-info { border-left-color: var(--accent); background: var(--accent-wash); }
+  .callout.is-info b { color: var(--accent); }
+
+  pre {
+    margin: 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    background: var(--sunken);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.85;
+    color: var(--ink);
+    break-inside: avoid;
+  }
+
+  .colophon {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 26px 28px 60px;
+    border-top: 1px solid var(--rule);
+    color: var(--ink-faint);
+    font-size: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 24px;
+  }
+
+  .print-toc { display: none; }
+
+  @media (max-width: 860px) {
+    .frame { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 22px 72px; }
+    .index { display: none; }
+    .masthead { padding: 48px 22px 34px; }
+    .screen-body { grid-template-columns: 46px minmax(0, 1fr); }
+    .screen-panel { display: none; }
+    .layer { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+    .note-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .note-label { line-height: 1.6; }
+    ol.steps > li { grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 14px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+  }
+
+  /* ============================================================
+     Print — the same document, set for A4. The screen's sticky
+     index becomes a real table of contents on its own page.
+     ============================================================ */
+  @page { size: A4; margin: 16mm 15mm 18mm; }
+
+  @media print {
+    :root {
+      --ground: #ffffff;
+      --sheet: #ffffff;
+      --sunken: #f2f4f7;
+      --ink: #14171c;
+      --ink-soft: #3f4753;
+      --ink-faint: #6b7382;
+      --rule: rgba(20, 23, 28, 0.2);
+      --rule-firm: rgba(20, 23, 28, 0.3);
+      --accent: #1a45c0;
+      --accent-wash: rgba(26, 69, 192, 0.06);
+      --caution: #8f4a09;
+      --caution-wash: rgba(143, 74, 9, 0.07);
+      --good: #0f5f3e;
+      --shadow: none;
+      --measure: 100%;
+    }
+
+    body { font-size: 9.6pt; line-height: 1.75; background: #ffffff; }
+    a { text-decoration: none; }
+
+    .masthead { padding: 0 0 14pt; border-bottom: 1.5pt solid var(--ink); break-after: avoid; }
+    .masthead-inner { max-width: none; gap: 10pt; }
+    .masthead h1 { font-size: 30pt; }
+    .masthead h1 .sub { font-size: 11pt; margin-top: 6pt; }
+    .lede { font-size: 9.6pt; }
+    .facts { gap: 6pt 20pt; }
+
+    .frame { max-width: none; padding: 0; grid-template-columns: minmax(0, 1fr); gap: 0; display: block; }
+    .index { display: none; }
+    .doc { padding-top: 0; display: block; }
+
+    .print-toc {
+      display: block;
+      break-after: page;
+      padding-top: 16pt;
+    }
+
+    .print-toc h2 {
+      margin: 0 0 10pt;
+      font-family: var(--serif);
+      font-size: 15pt;
+      font-weight: 600;
+      padding-bottom: 6pt;
+      border-bottom: 1pt solid var(--ink);
+    }
+
+    .print-toc ol { margin: 0; padding: 0; list-style: none; counter-reset: toc; }
+    .print-toc li {
+      counter-increment: toc;
+      display: grid;
+      grid-template-columns: 26pt 1fr;
+      gap: 6pt;
+      padding: 4.5pt 0;
+      border-bottom: 0.5pt dotted var(--rule);
+      font-size: 10pt;
+    }
+    .print-toc li::before { content: counter(toc, decimal-leading-zero); font-family: var(--mono); color: var(--accent); font-size: 9pt; }
+    .print-toc li span { color: var(--ink); }
+    .print-toc li small { display: block; color: var(--ink-faint); font-size: 8.4pt; line-height: 1.5; }
+
+    section { break-before: page; display: block; }
+    section:first-of-type { break-before: avoid; }
+    .sec-head { break-after: avoid; margin-bottom: 12pt; padding-bottom: 5pt; border-bottom-width: 1.5pt; }
+    .sec-head h2 { font-size: 16pt; }
+    .sec-num { font-size: 9.5pt; }
+    .sec-body { display: block; }
+    .sec-body > * + * { margin-top: 10pt; }
+
+    h3 { break-after: avoid; font-size: 11pt; margin-top: 14pt; }
+    h4 { break-after: avoid; font-size: 9.8pt; }
+    p, li { orphans: 3; widows: 3; }
+
+    .table-wrap { overflow: visible; border-width: 0.6pt; break-inside: auto; }
+    table { min-width: 0; font-size: 8.8pt; }
+    th, td { padding: 5pt 8pt; border-bottom-width: 0.5pt; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; }
+
+    ol.steps { border-width: 0.6pt; }
+    ol.steps > li { padding: 9pt 11pt; border-bottom-width: 0.5pt; }
+    ol.steps > li::before { width: 17pt; height: 17pt; font-size: 8.4pt; }
+    .step-body > p { font-size: 9.4pt; }
+    .step-body .hint { font-size: 8.6pt; }
+
+    .note { border-width: 0.6pt; }
+    .note-row { padding: 8pt 11pt; border-bottom-width: 0.5pt; grid-template-columns: 52pt minmax(0, 1fr); gap: 10pt; }
+    .note-row p { font-size: 9.4pt; }
+    .note-label { font-size: 8.4pt; line-height: 1.9; }
+
+    .layer { padding: 8pt 11pt; border-width: 0.6pt; border-left-width: 2pt; }
+    .chip { font-size: 8.2pt; padding: 1.5pt 6pt; border-width: 0.5pt; }
+    .flow-mark { font-size: 9pt; }
+
+    .screen { border-width: 0.6pt; }
+    .screen-body { min-height: 150pt; }
+
+    pre { font-size: 8.8pt; padding: 9pt 11pt; border-width: 0.6pt; }
+    .callout { padding: 9pt 12pt; border-left-width: 2pt; }
+    .callout p { font-size: 9.2pt; }
+
+    ul.plain { gap: 5pt; }
+    ul.plain > li::before { top: 8pt; }
+
+    .colophon { max-width: none; padding: 10pt 0 0; border-top-width: 0.6pt; font-size: 8.4pt; break-before: avoid; }
+  }
+</style>
+
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="eyebrow">仕様書 / SPECIFICATION</div>
+    <h1>
+      PDFren
+      <span class="sub">論文と技術文書を読むための Chrome 拡張機能型 PDF ビューア</span>
+    </h1>
+    <p class="lede">
+      Chrome 標準の PDF ビューアでは扱いにくい「左右2画面での読み比べ」「全ページ検索」「数式の LaTeX 取り出し」「注釈の書き込み」を、
+      1つの画面の中で完結させることを目的としたビューアです。ブラウザで PDF を開くと自動的にこのビューアへ切り替わります。
+    </p>
+    <div class="repo-line">
+      <span class="lbl">リポジトリ</span>
+      <a href="https://github.com/Taiyo3901/PDFren">https://github.com/Taiyo3901/PDFren</a>
+    </div>
+    <dl class="facts">
+      <div class="fact"><dt>種別</dt><dd>Chrome 拡張機能 (Manifest V3)</dd></div>
+      <div class="fact"><dt>実装言語</dt><dd>TypeScript / React</dd></div>
+      <div class="fact"><dt>規模</dt><dd>約 13,300 行 (src 配下)</dd></div>
+      <div class="fact"><dt>外部通信</dt><dd>なし（完全ローカル動作）</dd></div>
+      <div class="fact"><dt>運用コスト</dt><dd>0 円</dd></div>
+    </dl>
+  </div>
+</header>
+
+<div class="frame">
+  <nav class="index" aria-label="目次">
+    <div class="index-title">目次</div>
+    <a href="#s1"><span class="n">1</span><span>背景と目的</span></a>
+    <a href="#s2"><span class="n">2</span><span>導入手順</span></a>
+    <a href="#s3"><span class="n">3</span><span>動作環境</span></a>
+    <a href="#s4"><span class="n">4</span><span>画面構成</span></a>
+    <a href="#s5"><span class="n">5</span><span>機能仕様</span></a>
+    <a href="#s6"><span class="n">6</span><span>技術構成</span></a>
+    <a href="#s7"><span class="n">7</span><span>実装上の課題</span></a>
+    <a href="#s8"><span class="n">8</span><span>主要データ構造</span></a>
+    <a href="#s9"><span class="n">9</span><span>既知の制約</span></a>
+  </nav>
+
+  <main class="doc">
+
+    <div class="print-toc">
+      <h2>目次</h2>
+      <ol>
+        <li><span>背景と目的<small>解決する課題</small></span></li>
+        <li><span>導入手順<small>必要なもの／ビルドなしで導入／ソースからビルド／更新・削除／トラブルシューティング</small></span></li>
+        <li><span>動作環境<small>対象ブラウザ・権限・通信</small></span></li>
+        <li><span>画面構成<small>各領域の役割</small></span></li>
+        <li><span>機能仕様<small>閲覧／検索・目次・LaTeX／注釈／PDF作成・保存・印刷／ショートカット</small></span></li>
+        <li><span>技術構成<small>レイヤ構成・使用技術・状態管理</small></span></li>
+        <li><span>実装上の課題と解決<small>ズーム位置保持／注釈座標系／段組み解析／数式判定／印刷</small></span></li>
+        <li><span>主要データ構造</span></li>
+        <li><span>既知の制約と今後の課題</span></li>
+      </ol>
+    </div>
+
+    <!-- ===================================================== -->
+    <section id="s1">
+      <div class="sec-head"><span class="sec-num">01</span><h2>背景と目的</h2></div>
+      <div class="sec-body">
+        <p>
+          論文や技術文書を読むとき、実際にやりたいのは「本文と図表を並べて見る」「用語をページ横断で探す」「数式を自分のメモへ持っていく」「気づいたことを書き込む」といった作業です。
+          しかし Chrome 標準の PDF ビューアはこれらをほとんど扱えず、別のビューア・エディタ・数式ツールを行き来することになります。
+        </p>
+        <p>
+          PDFren は、この一連の作業を <strong>1つのビューアの中で完結させる</strong> ことを目的としています。
+          拡張機能として常駐し、<code>file://</code> や Web 上の <code>.pdf</code> を開いた時点で自動的に置き換わるため、
+          「使うために起動する」手間そのものをなくしている点が設計上の出発点です。
+        </p>
+        <h3>解決する課題</h3>
+        <ul class="plain">
+          <li><strong>同一文書内の読み比べができない</strong> — 本文を読みながら別ページの図表・定義を参照したい。左右2画面と、同一PDFを両側に開く機能で解決します。</li>
+          <li><strong>数式が持ち出せない</strong> — スクリーンショットを撮るか手で打ち直すしかない。ページ内の数式を検出し LaTeX として提示します。</li>
+          <li><strong>構造が把握できない</strong> — どこに何が書いてあるか分からない。PDF 自身のしおりを目次として提示し、無い場合は本文から見出しを推定します。</li>
+          <li><strong>注釈が残せない</strong> — 別アプリを開くほどではない書き込みができない。テキストボックス・フリーハンド・切り抜き画像をその場で追加し、PDF へ焼き込んで保存できます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s2">
+      <div class="sec-head"><span class="sec-num">02</span><h2>導入手順</h2></div>
+      <div class="sec-body">
+        <p>
+          Chrome ウェブストアには未公開のため、リポジトリを取得して「開発者モード」で読み込みます。
+          <strong>リポジトリにはビルド済みのファイル一式が含まれている</strong>ので、動かすだけなら Node.js は不要です。
+        </p>
+
+        <h3><span class="h3-num">2.1</span>必要なもの</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ソフトウェア</th><th>必要になる場面</th><th>入手先</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="key">Google Chrome</td>
+                <td>必須</td>
+                <td class="mono">google.com/chrome</td>
+              </tr>
+              <tr>
+                <td class="key">Git</td>
+                <td>方法 A・B でリポジトリを取得する場合。ZIP をダウンロードするなら不要</td>
+                <td class="mono">git-scm.com</td>
+              </tr>
+              <tr>
+                <td class="key">Node.js 18 以上</td>
+                <td><strong>方法 B（ソースからビルド）のときのみ</strong>。方法 A では不要</td>
+                <td class="mono">nodejs.org</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><span class="h3-num">2.2</span>方法 A — ビルドせずに導入する（推奨・所要 2 分）</h3>
+        <p>ビルド済みの <code>dist</code> フォルダをそのまま読み込みます。Node.js のインストールは不要です。</p>
+
+        <ol class="steps">
+          <li>
+            <div class="step-body">
+              <h4>リポジトリを取得する</h4>
+              <p><strong>Git を使う場合</strong> — 任意のフォルダでターミナル（Windows なら PowerShell）を開き、次を実行します。</p>
+              <pre>git clone https://github.com/Taiyo3901/PDFren.git
+cd PDFren</pre>
+              <p><strong>Git を使わない場合</strong> — GitHub のページ右上あたりにある緑色の <strong>「Code」</strong> ボタンを押し、<strong>「Download ZIP」</strong> を選びます。ダウンロードした ZIP を右クリックして「すべて展開」で解凍してください。</p>
+              <p class="hint">解凍すると <code>PDFren-main</code> というフォルダ名になります。以降の説明の <code>PDFren</code> はこのフォルダに読み替えてください。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>Chrome の拡張機能ページを開く</h4>
+              <p>Chrome のアドレスバーに <code>chrome://extensions</code> と入力して Enter を押します。</p>
+              <p class="hint">右上の「⋮」メニュー →「拡張機能」→「拡張機能を管理」からでも同じページを開けます。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>デベロッパー モードを有効にする</h4>
+              <p>ページ<strong>右上</strong>にある「デベロッパー モード」のスイッチをオンにします。オンにすると、左上に3つのボタンが現れます。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>「パッケージ化されていない拡張機能を読み込む」を押す</h4>
+              <p>左上に現れたボタンのうち、いちばん左のものです。フォルダ選択ダイアログが開きます。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>取得したフォルダの中の <code>dist</code> を選ぶ</h4>
+              <p>
+                選ぶのは <strong>リポジトリのルートではなく、その中の <code>dist</code> フォルダ</strong>です。
+                例えば <code>C:\Users\(ユーザー名)\PDFren\dist</code> を選択して「フォルダーの選択」を押します。
+              </p>
+              <p class="hint">ここを間違えると「マニフェスト ファイルがないか、読み取れません」というエラーになります。<code>manifest.json</code> があるのは <code>dist</code> の直下です。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>読み込まれたことを確認する</h4>
+              <p>拡張機能の一覧に <strong>「Paper PDF Analyzer」</strong> という名前のカードが追加されていれば成功です。</p>
+              <p class="hint">表示名が「PDFren」ではないのは、<code>manifest.json</code> の名称が開発初期のまま残っているためです（§9.2 参照）。動作に影響はありません。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>ローカル PDF を開けるようにする</h4>
+              <p>
+                パソコン内の PDF ファイル（<code>file://</code>）でも使う場合は、追加された拡張機能カードの
+                <strong>「詳細」</strong> を押し、<strong>「ファイルの URL へのアクセスを許可する」</strong> をオンにしてください。
+              </p>
+              <p class="hint">この設定をしないと、ローカル PDF を開いたときに読み込みエラーになります。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>動作を確認する</h4>
+              <p>
+                任意の PDF を Chrome で開きます。PDF ファイルを Chrome のウィンドウにドラッグするか、
+                Web 上の PDF リンクをクリックしてください。PDFren の画面に切り替われば導入完了です。
+              </p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="callout is-info">
+          <b>PDF が PDFren で開かない場合</b>
+          <p>
+            自動で切り替わるのは、URL の末尾が <code>.pdf</code> で終わる場合のみです。
+            拡張子が付かない URL で配信されている PDF は切り替わりません。その場合は、拡張機能のアイコンから
+            ビューアを開き、上部バーの「開く」からファイルを選択してください。
+          </p>
+        </div>
+
+        <h3><span class="h3-num">2.3</span>方法 B — ソースからビルドする</h3>
+        <p>コードを変更して動かす場合や、自分でビルドし直したい場合の手順です。</p>
+
+        <ol class="steps">
+          <li>
+            <div class="step-body">
+              <h4>Node.js をインストールする</h4>
+              <p><code>nodejs.org</code> から LTS 版（18 以上）をインストールします。インストール後、ターミナルで確認します。</p>
+              <pre>node -v
+npm -v</pre>
+              <p class="hint">バージョン番号が表示されればインストールできています。表示されない場合はターミナルを開き直してください。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>リポジトリを取得して依存パッケージを入れる</h4>
+              <pre>git clone https://github.com/Taiyo3901/PDFren.git
+cd PDFren
+npm install</pre>
+              <p class="hint"><code>npm install</code> は初回のみ数分かかります。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>ビルドする</h4>
+              <pre>npm run build</pre>
+              <p>
+                <code>dist</code> フォルダに拡張機能一式が出力されます。
+                <code>manifest.json</code>・<code>background.js</code>・アイコンは <code>public</code> に置いてあり、ビルド時に <code>dist</code> へ複写されます。
+              </p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>Chrome に読み込む</h4>
+              <p>以降は<strong>方法 A の手順 2〜8 と同じ</strong>です。<code>chrome://extensions</code> から <code>dist</code> を読み込んでください。</p>
+            </div>
+          </li>
+        </ol>
+
+        <h4>開発時の補足</h4>
+        <p>
+          UI だけを素早く確認したい場合は <code>npm run dev</code> で開発サーバを起動し、表示された URL をブラウザで開けます。
+          ただし拡張機能としての自動切り替えは働かないため、PDF は画面上の「開く」から読み込んでください。
+        </p>
+
+        <h3><span class="h3-num">2.4</span>更新する</h3>
+        <ol class="steps">
+          <li>
+            <div class="step-body">
+              <h4>最新のコードを取得する</h4>
+              <pre>cd PDFren
+git pull</pre>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>方法 B で導入した場合のみ、ビルドし直す</h4>
+              <pre>npm install
+npm run build</pre>
+              <p class="hint">方法 A（ビルド済みの <code>dist</code> をそのまま使用）の場合、<code>git pull</code> で <code>dist</code> も更新されるため、この手順は不要です。</p>
+            </div>
+          </li>
+          <li>
+            <div class="step-body">
+              <h4>Chrome 側で読み込み直す</h4>
+              <p><code>chrome://extensions</code> を開き、PDFren のカードにある<strong>更新（円を描く矢印）のアイコン</strong>を押します。</p>
+            </div>
+          </li>
+        </ol>
+
+        <h3><span class="h3-num">2.5</span>削除する</h3>
+        <p>
+          <code>chrome://extensions</code> を開き、カードの「削除」を押します。
+          自動保存された注釈やページ位置はブラウザ内に保存されているため、拡張機能を削除すると一緒に失われます。
+        </p>
+
+        <h3><span class="h3-num">2.6</span>うまくいかないとき</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>症状</th><th>原因と対処</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="key">「マニフェスト ファイルがないか、読み取れません」</td>
+                <td>リポジトリのルートを選択しています。その中の <code>dist</code> フォルダを選び直してください</td>
+              </tr>
+              <tr>
+                <td class="key">PDF を開いても切り替わらない</td>
+                <td>①拡張機能が有効になっているか確認 ②URL の末尾が <code>.pdf</code> か確認 ③ローカルファイルなら「ファイルの URL へのアクセスを許可する」がオンか確認</td>
+              </tr>
+              <tr>
+                <td class="key">ローカル PDF で「読み込みに失敗しました」</td>
+                <td>拡張機能の「詳細」から「ファイルの URL へのアクセスを許可する」をオンにしてください</td>
+              </tr>
+              <tr>
+                <td class="key">日本語の注釈を保存できない</td>
+                <td><code>dist/fonts/NotoSansJP-Regular.ttf</code> があるか確認してください。方法 B でビルドした場合は <code>public/fonts</code> に配置してから再ビルドします</td>
+              </tr>
+              <tr>
+                <td class="key"><code>npm run build</code> が失敗する</td>
+                <td>Node.js が 18 未満の可能性があります。<code>node -v</code> で確認し、LTS 版へ更新してください</td>
+              </tr>
+              <tr>
+                <td class="key">変更が反映されない</td>
+                <td>ビルド後に <code>chrome://extensions</code> で更新アイコンを押し、PDF のタブも再読み込みしてください</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s3">
+      <div class="sec-head"><span class="sec-num">03</span><h2>動作環境</h2></div>
+      <div class="sec-body">
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td class="key">対象ブラウザ</td><td>PC 版 Google Chrome、および Chrome 拡張機能が利用できる Chromium 系ブラウザ</td></tr>
+              <tr><td class="key">対象 OS</td><td>Windows / macOS / Linux</td></tr>
+              <tr><td class="key">配布形態</td><td>Chrome ウェブストア未公開。開発者モードで <code>dist</code> を読み込んで使用します</td></tr>
+              <tr><td class="key">権限</td><td><code>tabs</code>（PDF への遷移を検知してビューアへ切り替えるため）</td></tr>
+              <tr><td class="key">ホスト権限</td><td><code>http://*/*</code> / <code>https://*/*</code> / <code>file:///*</code></td></tr>
+              <tr><td class="key">ネットワーク</td><td>外部サーバとの通信は一切行いません。PDF の解析・描画・保存はすべてブラウザ内で完結します</td></tr>
+              <tr><td class="key">データの保存先</td><td>ブラウザの <code>localStorage</code>。外部へは送信されません</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s4">
+      <div class="sec-head"><span class="sec-num">04</span><h2>画面構成</h2></div>
+      <div class="sec-body">
+        <p>
+          常用する操作を画面に出したまま、詳細機能は必要なときだけ開く構成です。
+          ページ送りや倍率は「操作対象の PDF の真上」に置き、左右どちらを操作しているかが常に分かるようにしています。
+        </p>
+
+        <div class="screen" role="img" aria-label="PDFren の画面構成。上部にアプリバー、左にアイコンレールとパネル、右に左右2画面のPDF表示領域">
+          <div class="screen-bar">
+            <span class="brand">PDFren</span>
+            <span class="spacer"></span>
+            <span class="btns"><span>開く</span><span>分割</span><span>入替</span><span>全画面</span><span>テーマ</span><span>?</span></span>
+          </div>
+          <div class="screen-body">
+            <div class="screen-rail">
+              <span>目次</span><span class="on">検索</span><span>注釈</span><span>LaTeX</span><span>PDF作成</span>
+            </div>
+            <div class="screen-panel">
+              <b>検索</b><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="screen-panes">
+              <div class="screen-pane">
+                <div class="screen-toolbar">paper.pdf ▾ &nbsp; ◀ 3 / 24 ▶ &nbsp; − 115% + ⤢</div>
+                <div class="screen-page">PDF（左）</div>
+              </div>
+              <div class="screen-divider"></div>
+              <div class="screen-pane">
+                <div class="screen-toolbar">paper.pdf ▾ &nbsp; ◀ 18 / 24 ▶ &nbsp; − 100% +</div>
+                <div class="screen-page">PDF（右）</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>領域</th><th>役割</th></tr></thead>
+            <tbody>
+              <tr><td class="key">アプリバー</td><td>PDF を開く / 左右分割 / 左右入替 / 全画面 / 表示テーマ / ヘルプ。文書全体に関わる操作のみを置いています</td></tr>
+              <tr><td class="key">アイコンレール</td><td>目次・検索・注釈・LaTeX・PDF作成。クリックで左のパネルが開閉します</td></tr>
+              <tr><td class="key">パネル</td><td>選択した機能の詳細。テキストボックスを選ぶと自動で「テキスト設定」に切り替わり、選択解除で元のパネルに戻ります</td></tr>
+              <tr><td class="key">ペイン別ツールバー</td><td>ファイル名メニュー（開く・印刷・保存・閉じる）、ページ移動、倍率、幅合わせ。左右で独立して操作できます</td></tr>
+              <tr><td class="key">表示テーマ</td><td>ライト / ダーク / OS に合わせる。選択内容はブラウザに保存されます</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s5">
+      <div class="sec-head"><span class="sec-num">05</span><h2>機能仕様</h2></div>
+      <div class="sec-body">
+
+        <h3><span class="h3-num">5.1</span>閲覧</h3>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td class="key">2画面表示</td><td>左右に別々の PDF、または同一 PDF の別ページを表示。区切りをドラッグして幅を調整、ダブルクリックで 50:50 に戻します</td></tr>
+              <tr><td class="key">左右入替</td><td>ページ番号・倍率・注釈をすべて保ったまま左右を交換します</td></tr>
+              <tr><td class="key">ズーム</td><td>25%〜600%。<code>Ctrl</code>+ホイールではカーソル位置を中心に拡大し、見ていた位置が保たれます</td></tr>
+              <tr><td class="key">全画面</td><td>PDF を1枚だけ表示しているときに使用可。矢印キーでページ内スクロール、<code>Enter</code> / <code>Backspace</code> でページ移動</td></tr>
+              <tr><td class="key">遅延描画</td><td>表示中ページの前後2ページのみ描画。ページ枠の寸法は常に確保するため、スクロール位置が崩れません</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><span class="h3-num">5.2</span>検索・目次・LaTeX</h3>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td class="key">全文検索</td><td>読み込み直後から全ページが対象。結果クリックで該当箇所へジャンプしハイライトします</td></tr>
+              <tr><td class="key">目次</td><td>PDF が持つしおり（ブックマーク）をそのまま使用。無い場合のみ、文字サイズ・太字・番号付き見出しなどから推定します</td></tr>
+              <tr><td class="key">LaTeX 抽出</td><td>表示中ページの数式候補を検出し LaTeX に変換。約 150 種の記号を変換し、複数行の数式の結合・分数の検出・式番号の除去を行います</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><span class="h3-num">5.3</span>注釈</h3>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td class="key">テキストボックス</td><td>枠のドラッグで移動、8ハンドルでサイズ変更。文字サイズ・色・背景色・太字・斜体・下線・行揃え・不透明度</td></tr>
+              <tr><td class="key">フリーハンド</td><td>ペン色・太さの変更、1本戻す、全消去。座標を正規化して保持するため、ズームしても位置がずれません</td></tr>
+              <tr><td class="key">領域切り抜き</td><td>元 PDF 上をドラッグして範囲を選択し、白紙 PDF 側へドラッグして画像として貼り付け。貼り付け後の移動・拡大縮小・トリミングに対応</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><span class="h3-num">5.4</span>PDF 作成・保存・印刷</h3>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td class="key">白紙 PDF</td><td>表示中 PDF と同じページサイズで反対側に作成。ページ追加・90度回転・ページ削除（注釈も追従）</td></tr>
+              <tr><td class="key">注釈付き保存</td><td>テキストボックス・描画・貼り付け画像を焼き込んだ PDF として保存。日本語を含む場合は Noto Sans JP を埋め込みます</td></tr>
+              <tr><td class="key">印刷</td><td>表示していないページも含め全ページを最大 300dpi で画像化してから印刷ダイアログを開きます</td></tr>
+              <tr><td class="key">自動保存</td><td>ページ番号・倍率・全注釈をファイル名とサイズをキーに <code>localStorage</code> へ保存。同じファイルを次に開いたとき復元します</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><span class="h3-num">5.5</span>キーボードショートカット</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>キー</th><th>動作</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">Ctrl / ⌘ + F</td><td>検索パネルを開く</td></tr>
+              <tr><td class="mono">Ctrl / ⌘ + ホイール</td><td>カーソル位置を中心にズーム</td></tr>
+              <tr><td class="mono">Ctrl / ⌘ + 0 / 1 / 2</td><td>倍率を 100% / 125% / 150% に設定</td></tr>
+              <tr><td class="mono">PageDown / → / Space</td><td>次のページ</td></tr>
+              <tr><td class="mono">PageUp / ←</td><td>前のページ</td></tr>
+              <tr><td class="mono">Home / End</td><td>先頭ページ / 最終ページ</td></tr>
+              <tr><td class="mono">S</td><td>左右の PDF を入れ替え</td></tr>
+              <tr><td class="mono">Esc</td><td>ハイライト解除・全画面終了</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s6">
+      <div class="sec-head"><span class="sec-num">06</span><h2>技術構成</h2></div>
+      <div class="sec-body">
+        <p>
+          描画・解析・生成のすべてをブラウザ内で行い、サーバも API も持たない構成です。
+          これは運用コストをゼロにするためだけでなく、読んでいる PDF が外部に出ないという性質を担保するためでもあります。
+        </p>
+
+        <div class="stack">
+          <div class="layer">
+            <div class="layer-name">拡張機能<small>MANIFEST V3</small></div>
+            <div class="chips"><span class="chip">background.js (Service Worker)</span><span class="chip">tabs.onUpdated → ビューアへ切替</span></div>
+          </div>
+          <div class="flow-mark" aria-hidden="true">↓</div>
+          <div class="layer">
+            <div class="layer-name">UI 層<small>PRESENTATION</small></div>
+            <div class="chips"><span class="chip">React 18</span><span class="chip">AppBar</span><span class="chip">SidePanel</span><span class="chip">PaneToolbar</span><span class="chip">PdfPane / PdfPage</span></div>
+          </div>
+          <div class="flow-mark" aria-hidden="true">↓</div>
+          <div class="layer">
+            <div class="layer-name">状態層<small>STATE</small></div>
+            <div class="chips"><span class="chip">Zustand · 8 ストア</span><span class="chip">useWorkspaceActions</span></div>
+          </div>
+          <div class="flow-mark" aria-hidden="true">↓</div>
+          <div class="layer">
+            <div class="layer-name">PDF 処理層<small>ENGINE</small></div>
+            <div class="chips"><span class="chip">pdf.js — 描画・テキスト抽出</span><span class="chip">textLayout — レイアウト解析</span><span class="chip">formula / outline — 抽出</span><span class="chip">pdf-lib — 生成・書き込み</span></div>
+          </div>
+        </div>
+
+        <h3><span class="h3-num">6.1</span>使用技術</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>技術</th><th>版</th><th>役割</th></tr></thead>
+            <tbody>
+              <tr><td class="key">React</td><td class="mono">18.3</td><td>UI 構築</td></tr>
+              <tr><td class="key">TypeScript</td><td class="mono">5.5</td><td>型安全な実装（<code>strict</code> 有効）</td></tr>
+              <tr><td class="key">Vite</td><td class="mono">5.4</td><td>開発サーバ・ビルド</td></tr>
+              <tr><td class="key">pdfjs-dist</td><td class="mono">4.x</td><td>PDF の読み込み・Canvas 描画・テキスト/フォント情報の取得</td></tr>
+              <tr><td class="key">pdf-lib</td><td class="mono">1.17</td><td>白紙 PDF 生成、ページ操作、注釈の書き込み</td></tr>
+              <tr><td class="key">@pdf-lib/fontkit</td><td class="mono">1.1</td><td>日本語フォントの埋め込み</td></tr>
+              <tr><td class="key">Zustand</td><td class="mono">4.5</td><td>状態管理</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><span class="h3-num">6.2</span>状態管理</h3>
+        <p>
+          関心ごとにストアを分割し、複数ストアをまたぐ操作は <code>useWorkspaceActions</code> に集約しています。
+          「左右入替」のように、ページ・バイト列・注釈・白紙PDFの状態を同時に矛盾なく動かす必要のある操作が多いためです。
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ストア</th><th>保持する状態</th></tr></thead>
+            <tbody>
+              <tr><td class="key mono">viewerStore</td><td>各ペインの URL・ページ番号・総ページ数・倍率</td></tr>
+              <tr><td class="key mono">pdfSourceStore</td><td>PDF のバイト列と、保存セッションを引くためのファイルキー</td></tr>
+              <tr><td class="key mono">pdfTextBoxStore</td><td>テキストボックスと、その基準ビューポート</td></tr>
+              <tr><td class="key mono">pdfDrawingStore</td><td>フリーハンドの筆跡（正規化座標）とペン設定</td></tr>
+              <tr><td class="key mono">pdfImageAnnotationStore</td><td>貼り付け画像と切り抜き選択</td></tr>
+              <tr><td class="key mono">pdfCreationStore</td><td>白紙 PDF がどちらのペインか、領域選択の有効状態</td></tr>
+              <tr><td class="key mono">highlightStore</td><td>検索・目次・数式からのジャンプ時のハイライト</td></tr>
+              <tr><td class="key mono">uiStore</td><td>開いているパネル、テーマ、印刷/保存の進行状態</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s7">
+      <div class="sec-head"><span class="sec-num">07</span><h2>実装上の課題と解決</h2></div>
+      <div class="sec-body">
+        <p>
+          本プロジェクトで技術的に難しかったのは、機能を足すことよりも
+          <strong>「PDF が持っている情報を、どの座標系・どの単位で受け取るか」</strong> を正しく扱うことでした。
+          以下は実際に発生した不具合と、その原因・解決です。
+        </p>
+
+        <h3><span class="h3-num">7.1</span>ズームしても表示位置を保つ</h3>
+        <div class="note">
+          <div class="note-row"><div class="note-label">現象</div><p>どのページを見ていても、拡大・縮小した瞬間に1ページ目へ戻ってしまう。</p></div>
+          <div class="note-row"><div class="note-label">原因</div><p>ページ枠に <code>position: relative</code> が指定されていたため、ページ要素の <code>offsetTop</code> が「枠内の余白 約16px」しか返していなかった。これをスクロールコンテナの <code>scrollTop</code>（数千 px）と混ぜて位置の比率を計算していたため、比率が常に上限へ丸められ、復元先が文書の先頭になっていた。</p></div>
+          <div class="note-row is-fix"><div class="note-label">解決</div><p><code>offsetParent</code> の連鎖をスクロールコンテナまで辿り、スクロール座標系での位置を求めるようにした。<code>getBoundingClientRect</code> と違って CSS の <code>transform</code> の影響を受けないため、ズームのプレビュー表示中でも正確に働く。</p></div>
+        </div>
+
+        <h3><span class="h3-num">7.2</span>注釈の座標系をペイン間で持ち運ぶ</h3>
+        <div class="note">
+          <div class="note-row"><div class="note-label">現象</div><p>左右を入れ替えると、配置していたテキストボックスの大きさと位置が変わってしまう。</p></div>
+          <div class="note-row"><div class="note-label">原因</div><p>注釈は描画時の CSS ピクセルで保持しており、表示倍率が変わるたびに再スケールしている。その基準となるビューポート寸法が各レイヤーのローカル変数にあったため、入れ替え後は「そのペインから出ていった PDF の寸法」を基準に、入ってきた注釈を再スケールしていた。</p></div>
+          <div class="note-row is-fix"><div class="note-label">解決</div><p>基準ビューポートを共有レジストリへ移し、注釈と同時に入れ替わるようにした。ページが画面外に出て再描画されたときにも正しく追従するようになった。</p></div>
+        </div>
+
+        <h3><span class="h3-num">7.3</span>段組みとテキストブロックの分離</h3>
+        <div class="note">
+          <div class="note-row"><div class="note-label">現象</div><p>横に並んだ別々の文がひとつながりの文として扱われ、目次と LaTeX の抽出結果が壊れる。</p></div>
+          <div class="note-row"><div class="note-label">原因</div><p>段の切れ目を「隣接する文字の横方向の隙間が 36px 以上か」で判定していた。しかし文字座標には表示倍率が掛かっているため、この絶対値は倍率によって意味が変わる。さらに 100% 表示・10pt 本文では 36px は実際の段間（約18px）より広く、2段組が常に結合されていた。</p></div>
+          <div class="note-row is-fix"><div class="note-label">解決</div><p>閾値をすべて文字サイズ相対に変更したうえで、判定を2つの証拠に置き換えた。<strong>(1) ページ全体の空白帯</strong> — 行を x 軸に投影し、ほぼ全行で空になっている縦の帯を段間とする。<strong>(2) 描画順</strong> — PDF は1つのテキストボックスを連続した描画命令として書き出すため、順序の飛びが「別の塊」を示す。後者はスライドの吹き出しのように、空白帯が存在しないレイアウトにも効く。</p></div>
+        </div>
+
+        <h3><span class="h3-num">7.4</span>数式の判定</h3>
+        <div class="note">
+          <div class="note-row"><div class="note-label">現象</div><p>VBA のソースコードを載せた授業スライドで、コードが次々と数式として検出される。</p></div>
+          <div class="note-row"><div class="note-label">原因</div><p>記号（<code>=</code> <code>(</code> <code>)</code> など）の出現だけで判定していたため、代入と括弧を多用するコードと数式を区別できなかった。またフォント情報による判定も試みたが、<code>getTextContent()</code> が返すフォント名は <code>serif</code> のような総称名のみで、太さも書体も分からないことが分かった。</p></div>
+          <div class="note-row is-fix"><div class="note-label">解決</div><p>ページ描画後に <code>commonObjs</code> から実際の PostScript 名（<code>CMMI10</code> 等）を取得し、数式フォントの使用率を主要な判定材料とした。加えて、文字列リテラルや予約語といったコード固有の構文を減点し、<code>√</code> <code>≦</code> などの数学固有記法と指数・添字の配置を加点している。</p></div>
+        </div>
+
+        <div class="callout">
+          <b>単一の指標に頼らない</b>
+          <p>
+            当初はフォント情報のみを根拠にしていましたが、数式を専用フォントではなく明朝体で組む日本の教材 PDF では、
+            この判定がすべての式を除外してしまいました。現在は「フォント」「記法」「配置」「コード構文の不在」という
+            独立した複数の証拠を組み合わせ、どれか1つが欠けても判定が崩れないようにしています。
+          </p>
+        </div>
+
+        <h3><span class="h3-num">7.5</span>印刷</h3>
+        <div class="note">
+          <div class="note-row"><div class="note-label">現象</div><p>印刷プレビューに PDF に含まれない URL と日付が表示され、かつ画質が粗い。</p></div>
+          <div class="note-row"><div class="note-label">原因</div><p>前者は Chrome がページ余白へ描画するヘッダー・フッター。後者は描画倍率が 2 倍（=144dpi）に固定されていたため。</p></div>
+          <div class="note-row is-fix"><div class="note-label">解決</div><p><code>@page { margin: 0 }</code> により余白への描画を止め、描画倍率を目標 300dpi に引き上げた。ページ数の多い文書では 1 ページあたりの画素数に上限を設けて自動的に下げ、メモリ不足を避けている。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s8">
+      <div class="sec-head"><span class="sec-num">08</span><h2>主要データ構造</h2></div>
+      <div class="sec-body">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>型</th><th>内容</th></tr></thead>
+            <tbody>
+              <tr><td class="key mono">PdfTextItem</td><td>抽出された文字列 1 まとまり。文字列・矩形・ページ番号に加え、フォント名と<strong>描画順</strong>を保持します。描画順が §7.3 のブロック分離に使われます</td></tr>
+              <tr><td class="key mono">TextLine</td><td><code>PdfTextItem</code> を行としてまとめたもの。所属する段番号を持ちます</td></tr>
+              <tr><td class="key mono">OutlineItem</td><td>目次項目。ページ番号・階層・ジャンプ先の矩形。しおり由来の場合は矩形が空で、ページ移動のみを行います</td></tr>
+              <tr><td class="key mono">FormulaCandidate</td><td>数式候補。元テキスト・LaTeX・スコア・矩形</td></tr>
+              <tr><td class="key mono">PdfTextBox</td><td>テキストボックス注釈。位置・寸法・書式。座標は描画時の CSS ピクセル</td></tr>
+              <tr><td class="key mono">DrawStroke</td><td>フリーハンドの筆跡。座標を 0〜1 に正規化して保持するため倍率の影響を受けません</td></tr>
+              <tr><td class="key mono">PaneSession</td><td>自動保存の単位。ページ番号・倍率・全注釈をまとめて <code>localStorage</code> に格納します</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <section id="s9">
+      <div class="sec-head"><span class="sec-num">09</span><h2>既知の制約と今後の課題</h2></div>
+      <div class="sec-body">
+        <p>現時点で把握している制約を、意図的な設計判断と未対応事項に分けて記載します。</p>
+
+        <h3><span class="h3-num">9.1</span>仕様上の制約</h3>
+        <ul class="plain">
+          <li><strong>分数・行列の LaTeX 復元には限界があります。</strong> 分数の横棒は PDF 上では描画命令であり文字レイヤーに存在しないため、上下の配置から推定しています。条件が明確な場合のみ分数として出力し、曖昧な場合は推測せず改行区切りのまま提示します。</li>
+          <li><strong>自動保存はブラウザ内の <code>localStorage</code> に限られます。</strong> 別のブラウザや別の PC へは引き継がれません。ファイル名とサイズをキーにしているのは、拡張機能から再選択したファイルの実パスを取得できないためです。</li>
+          <li><strong>スキャンされた画像 PDF は対象外です。</strong> 検索・目次・LaTeX はいずれも文字レイヤーを前提としています。</li>
+          <li><strong>自動切り替えは URL の末尾が <code>.pdf</code> の場合のみです。</strong> 拡張子の付かない URL で配信される PDF は手動で読み込む必要があります。</li>
+          <li><strong>日本語を含む注釈の保存には <code>fonts/NotoSansJP-Regular.ttf</code> が必要です。</strong> 未配置の場合は保存時にその旨を案内します。</li>
+        </ul>
+
+        <h3><span class="h3-num">9.2</span>未対応・積み残し</h3>
+        <ul class="plain">
+          <li>Chrome ウェブストア未公開のため、導入には開発者モードが必要です。</li>
+          <li><code>manifest.json</code> の名称が旧称「Paper PDF Analyzer」のままです。拡張機能の一覧にはこの名前で表示されます。</li>
+          <li><code>tesseract.js</code> を依存に含んでいますが、OCR 機能は UI に接続されていません。</li>
+          <li>初期の試作段階で作成したモジュールが <code>src/pdf</code> 配下に 8 ファイル残っており、現在どこからも参照されていません。</li>
+          <li>自動テストの仕組みは未整備です。レイアウト解析と数式判定については、実 PDF から再現したケースを検証スクリプトで確認しています。</li>
+        </ul>
+
+        <h3><span class="h3-num">9.3</span>今後の展望</h3>
+        <ul class="plain">
+          <li><strong>数式画像からの LaTeX 復元。</strong> 分数や行列の構造は文字レイヤーから原理的に失われているため、既存の「領域選択」機能と端末内で動作するモデルを組み合わせる構成を検討しています。外部 API を使わずに完結させることを条件とします。</li>
+          <li><strong>目次推定の精度向上。</strong> しおりを持たない PDF に対して、フォントの実体名から取得した書体・太さの情報をさらに活用できます。</li>
+          <li><strong>ウェブストアへの公開。</strong> 導入手順を「インストールするだけ」にすることが利用の前提条件になります。</li>
+        </ul>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<footer class="colophon">
+  <span>PDFren 仕様書</span>
+  <span>Chrome 拡張機能 (Manifest V3)</span>
+  <span>https://github.com/Taiyo3901/PDFren</span>
+</footer>

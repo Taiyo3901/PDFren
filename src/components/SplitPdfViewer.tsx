@@ -51,6 +51,7 @@ type ZoomPreviewByPane = Record<PaneId, PdfPaneZoomPreview | null>;
 type TimerByPane = Record<PaneId, number | null>;
 type RequestByPane = Record<PaneId, number | null>;
 type ScaleByPane = Record<PaneId, number>;
+type FullscreenPageKeyMode = "vertical" | "horizontal";
 
 const MIN_ZOOM_SCALE = 0.25;
 const MAX_ZOOM_SCALE = 6;
@@ -167,6 +168,8 @@ export function SplitPdfViewer() {
 
   const [splitRatio, setSplitRatio] = useState(50);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenPageKeyMode, setFullscreenPageKeyMode] =
+    useState<FullscreenPageKeyMode>("vertical");
   const [zoomPreviewByPane, setZoomPreviewByPane] = useState<ZoomPreviewByPane>(
     createEmptyZoomPreviewState,
   );
@@ -186,7 +189,7 @@ export function SplitPdfViewer() {
   const hasLeftPdf = Boolean(panes.left.pdfUrl);
   const hasRightPdf = Boolean(panes.right.pdfUrl);
   const isSplitMode = hasLeftPdf && hasRightPdf;
-  const canUseFullscreen = (hasLeftPdf || hasRightPdf) && !isSplitMode;
+  const canUseFullscreen = hasLeftPdf || hasRightPdf;
 
   useEffect(() => {
     if (pendingZoomRequestIdRef.current.left === null) {
@@ -636,12 +639,19 @@ export function SplitPdfViewer() {
           return;
         }
 
+        if (isSplitMode && event.key.toLowerCase() === "m") {
+          prevent();
+          setFullscreenPageKeyMode((current) =>
+            current === "vertical" ? "horizontal" : "vertical",
+          );
+          return;
+        }
+
         /*
          * Fullscreen fits the page to the pane width, so a portrait page runs
          * off the bottom of the screen. The arrow keys scroll within the
-         * current page; page navigation stays on Enter / Backspace. When the
-         * page fits entirely there is nothing to scroll, so the vertical keys
-         * fall back to page navigation instead of doing nothing at all.
+         * current page in single-pane fullscreen. In split fullscreen, the
+         * user chooses whether vertical or horizontal arrows turn pages.
          */
         const isVerticalArrow =
           event.key === "ArrowDown" || event.key === "ArrowUp";
@@ -655,14 +665,20 @@ export function SplitPdfViewer() {
             const axis = isVerticalArrow ? "vertical" : "horizontal";
             const forward =
               event.key === "ArrowDown" || event.key === "ArrowRight";
+            const selectedPageTurnAxis =
+              fullscreenPageKeyMode === "vertical" ? "vertical" : "horizontal";
 
             prevent();
             setActivePane(scrollPane);
 
-            if (canPaneScroll(scrollPane, axis)) {
+            if (isSplitMode && axis === selectedPageTurnAxis) {
+              clearHighlight();
+              clearOutlineHighlight();
+              moveActivePanePage(forward ? 1 : -1);
+            } else if (canPaneScroll(scrollPane, axis)) {
               const step = getPaneScrollStep(scrollPane, axis);
               scrollPaneBy(scrollPane, axis, forward ? step : -step);
-            } else if (isVerticalArrow) {
+            } else if (!isSplitMode && isVerticalArrow) {
               clearHighlight();
               clearOutlineHighlight();
               moveActivePanePage(forward ? 1 : -1);
@@ -845,6 +861,8 @@ export function SplitPdfViewer() {
     clearHighlight,
     clearOutlineHighlight,
     isFullscreen,
+    isSplitMode,
+    fullscreenPageKeyMode,
     moveActivePanePage,
     setActivePane,
     setActivePanel,
@@ -1052,6 +1070,44 @@ export function SplitPdfViewer() {
           }
         >
           {visiblePanes.length === 0 ? <EmptyWorkspace /> : renderedPaneNodes}
+
+          {isFullscreen && isSplitMode && (
+            <div
+              className="fullscreen-key-mode"
+              role="group"
+              aria-label="全画面時のページ送りキー"
+            >
+              <button
+                type="button"
+                className={
+                  fullscreenPageKeyMode === "vertical"
+                    ? "fullscreen-key-mode-btn is-active"
+                    : "fullscreen-key-mode-btn"
+                }
+                aria-pressed={fullscreenPageKeyMode === "vertical"}
+                onClick={() => setFullscreenPageKeyMode("vertical")}
+                title="上下キーでページを送る"
+              >
+                <span className="fullscreen-key-mode-label">上下</span>
+                <span className="fullscreen-key-mode-keys">↑ ↓</span>
+              </button>
+
+              <button
+                type="button"
+                className={
+                  fullscreenPageKeyMode === "horizontal"
+                    ? "fullscreen-key-mode-btn is-active"
+                    : "fullscreen-key-mode-btn"
+                }
+                aria-pressed={fullscreenPageKeyMode === "horizontal"}
+                onClick={() => setFullscreenPageKeyMode("horizontal")}
+                title="左右キーでページを送る"
+              >
+                <span className="fullscreen-key-mode-label">左右</span>
+                <span className="fullscreen-key-mode-keys">← →</span>
+              </button>
+            </div>
+          )}
         </main>
       </div>
 

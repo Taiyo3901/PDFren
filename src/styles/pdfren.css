@@ -1382,6 +1382,87 @@ input[type="range"] {
   box-shadow: none;
 }
 
+.viewer.is-fullscreen.is-split .pane-column[data-pane-id="left"] .pane-hud {
+  left: 25%;
+  bottom: 76px;
+}
+
+.viewer.is-fullscreen.is-split .pane-column[data-pane-id="right"] .pane-hud {
+  left: 75%;
+  bottom: 76px;
+}
+
+.fullscreen-key-mode {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 90;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(74px, 1fr));
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-pill);
+  background: rgba(20, 22, 26, 0.72);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.28);
+  transform: translateX(-50%);
+  backdrop-filter: blur(14px);
+}
+
+.fullscreen-key-mode-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 74px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: rgba(242, 244, 248, 0.68);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.fullscreen-key-mode-btn::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 4px;
+  height: 1px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+
+.fullscreen-key-mode-btn:hover {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f2f4f8;
+}
+
+.fullscreen-key-mode-btn.is-active {
+  background: rgba(255, 255, 255, 0.09);
+  color: #f2f4f8;
+}
+
+.fullscreen-key-mode-btn.is-active::after {
+  background: rgba(242, 244, 248, 0.62);
+}
+
+.fullscreen-key-mode-label,
+.fullscreen-key-mode-keys {
+  line-height: 1;
+}
+
+.fullscreen-key-mode-keys {
+  color: rgba(242, 244, 248, 0.48);
+  font-size: 10px;
+  font-weight: 600;
+}
+
 /* =========================================================
    Empty workspace
    ========================================================= */

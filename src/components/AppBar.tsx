@@ -128,7 +128,7 @@ export function AppBar({
           title={
             canUseFullscreen || isFullscreen
               ? "全画面表示"
-              : "PDFを1枚だけ表示しているときに使用できます"
+              : "PDFが読み込まれていません"
           }
         >
           <Icon name={isFullscreen ? "fullscreen-exit" : "fullscreen"} />

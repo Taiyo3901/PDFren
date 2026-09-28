@@ -4,6 +4,7 @@ import { AppBar } from "./AppBar";
 import { SidePanel } from "./SidePanel";
 import { PaneToolbar } from "./PaneToolbar";
 import { HelpDialog } from "./HelpDialog";
+import { BlankPdfPopup } from "./BlankPdfPopup";
 import { PdfPane, type PdfPaneZoomPreview } from "./PdfPane";
 import { Icon } from "./icons";
 import { useUiStore, resolveTheme } from "../store/uiStore";
@@ -1056,6 +1057,7 @@ export function SplitPdfViewer() {
       </div>
 
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+      <BlankPdfPopup />
     </div>
   );
 }

@@ -52,13 +52,17 @@ export function FreehandDrawLayer({
   const draftPointsRef = useRef<DrawPoint[]>([]);
 
   const drawingMode = usePdfDrawingStore((state) => state.drawingMode);
+  const tool = usePdfDrawingStore((state) => state.tool);
   const penColor = usePdfDrawingStore((state) => state.penColor);
   const penWidth = usePdfDrawingStore((state) => state.penWidth);
+  const eraserWidth = usePdfDrawingStore((state) => state.eraserWidth);
   const strokes = usePdfDrawingStore((state) => state.strokes);
   const addStroke = usePdfDrawingStore((state) => state.addStroke);
+  const eraseAt = usePdfDrawingStore((state) => state.eraseAt);
 
   const [isDrawing, setIsDrawing] = useState(false);
   const [draftPoints, setDraftPoints] = useState<DrawPoint[]>([]);
+  const [eraserCursor, setEraserCursor] = useState<DrawPoint | null>(null);
 
   const pageStrokes = useMemo(() => {
     return strokes.filter(
@@ -95,6 +99,19 @@ export function FreehandDrawLayer({
     setDraftPoints(nextPoints);
   };
 
+  /*
+   * The eraser radius is defined in on-screen pixels (eraserWidth is its
+   * diameter) but stroke points are stored as fractions of the page. Dividing
+   * the pixel radius by width/height separately - rather than by a single
+   * shared scale - is what makes the resulting hit test an exact circle
+   * regardless of the page's aspect ratio (see isPointErased in the store).
+   */
+  const eraseAtPoint = (point: DrawPoint) => {
+    if (width <= 0 || height <= 0) return;
+
+    eraseAt(pane, pageNumber, point, eraserWidth / 2 / width, eraserWidth / 2 / height);
+  };
+
   const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
     if (!drawingMode) {
       return;
@@ -111,11 +128,17 @@ export function FreehandDrawLayer({
 
     activePointerIdRef.current = event.pointerId;
     drawingFinishedRef.current = false;
+    event.currentTarget.setPointerCapture(event.pointerId);
+
+    if (tool === "eraser") {
+      setIsDrawing(true);
+      setEraserCursor(point);
+      eraseAtPoint(point);
+      return;
+    }
 
     setIsDrawing(true);
     updateDraftPoints([point]);
-
-    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
@@ -133,6 +156,12 @@ export function FreehandDrawLayer({
     const point = getPointFromEvent(event);
 
     if (!point) {
+      return;
+    }
+
+    if (tool === "eraser") {
+      setEraserCursor(point);
+      eraseAtPoint(point);
       return;
     }
 
@@ -168,9 +197,15 @@ export function FreehandDrawLayer({
 
     setIsDrawing(false);
     activePointerIdRef.current = null;
+    setEraserCursor(null);
 
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    if (tool === "eraser") {
+      updateDraftPoints([]);
+      return;
     }
 
     if (currentPoints.length >= 2) {
@@ -189,14 +224,18 @@ export function FreehandDrawLayer({
     updateDraftPoints([]);
   };
 
+  const className = [
+    "freehand-draw-layer",
+    drawingMode && "active",
+    drawingMode && tool === "eraser" && "is-eraser",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <svg
       ref={svgRef}
-      className={
-        drawingMode
-          ? "freehand-draw-layer active"
-          : "freehand-draw-layer"
-      }
+      className={className}
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
@@ -230,6 +269,15 @@ export function FreehandDrawLayer({
           strokeWidth={penWidth}
           strokeLinecap="round"
           strokeLinejoin="round"
+        />
+      )}
+
+      {tool === "eraser" && eraserCursor && (
+        <circle
+          className="freehand-eraser-cursor"
+          cx={eraserCursor.x * width}
+          cy={eraserCursor.y * height}
+          r={eraserWidth / 2}
         />
       )}
     </svg>

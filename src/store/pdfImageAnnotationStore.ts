@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type {
-  PaneId,
+  AnnotationPaneId,
   PdfImageAnnotation,
   PdfPageViewportInfo,
 } from "../types/pdf";
@@ -8,7 +8,7 @@ import { rotateRectClockwise } from "../pdf/rotateGeometry";
 
 export type PdfClippedImageSelection = {
   id: string;
-  sourcePane: PaneId;
+  sourcePane: AnnotationPaneId;
   sourcePage: number;
   imageDataUrl: string;
   width: number;
@@ -29,25 +29,25 @@ type PdfImageAnnotationState = {
   ) => void;
   removeImageAnnotation: (id: string) => void;
   selectImageAnnotation: (id: string | null) => void;
-  clearPaneImageAnnotations: (pane: PaneId) => void;
+  clearPaneImageAnnotations: (pane: AnnotationPaneId) => void;
   restorePaneImageAnnotations: (
-    pane: PaneId,
+    pane: AnnotationPaneId,
     annotations: PdfImageAnnotation[]
   ) => void;
   swapPaneImageAnnotations: () => void;
   scalePageImageAnnotations: (
-    pane: PaneId,
+    pane: AnnotationPaneId,
     page: number,
     previousViewport: PdfPageViewportInfo,
     nextViewport: PdfPageViewportInfo
   ) => void;
   rotatePageImageAnnotations90: (
-    pane: PaneId,
+    pane: AnnotationPaneId,
     page: number,
     containerHeight: number
   ) => void;
   removePageAndShiftImageAnnotations: (
-    pane: PaneId,
+    pane: AnnotationPaneId,
     deletedPage: number
   ) => void;
 };
@@ -120,11 +120,21 @@ export const usePdfImageAnnotationStore =
         ],
       })),
 
+    /*
+     * Only "left" and "right" swap identity here - a "popup" pane belongs to
+     * the floating blank-PDF window, not to either side of the split view, so
+     * it must pass through unchanged rather than defaulting to "left".
+     */
     swapPaneImageAnnotations: () =>
       set((state) => ({
         imageAnnotations: state.imageAnnotations.map((annotation) => ({
           ...annotation,
-          pane: annotation.pane === "left" ? "right" : "left",
+          pane:
+            annotation.pane === "left"
+              ? "right"
+              : annotation.pane === "right"
+                ? "left"
+                : annotation.pane,
           sourcePane:
             annotation.sourcePane === "left"
               ? "right"
@@ -138,7 +148,9 @@ export const usePdfImageAnnotationStore =
               sourcePane:
                 state.clippedImageSelection.sourcePane === "left"
                   ? "right"
-                  : "left",
+                  : state.clippedImageSelection.sourcePane === "right"
+                    ? "left"
+                    : state.clippedImageSelection.sourcePane,
             }
           : null,
         selectedImageAnnotationId: null,

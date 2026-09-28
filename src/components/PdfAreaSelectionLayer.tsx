@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PaneId } from "../types/pdf";
+import type { AnnotationPaneId } from "../types/pdf";
 import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
 import { usePdfDrawingStore } from "../store/pdfDrawingStore";
 import { usePdfTextBoxStore } from "../store/pdfTextBoxStore";
+import { computeClippedImageDropRect } from "../pdf/clippedImageDrop";
 
 type PdfAreaSelectionLayerProps = {
-  pane: PaneId;
+  pane: AnnotationPaneId;
   pageNumber: number;
   viewportWidth: number;
   viewportHeight: number;
@@ -45,6 +46,19 @@ function createSelectionId(): string {
   }
 
   return `clip-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function createImageAnnotationId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return `image-annotation-${crypto.randomUUID()}`;
+  }
+
+  return `image-annotation-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2)}`;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -262,6 +276,9 @@ export function PdfAreaSelectionLayer({
   const clippedImageSelection = usePdfImageAnnotationStore(
     (state) => state.clippedImageSelection,
   );
+  const addImageAnnotation = usePdfImageAnnotationStore(
+    (state) => state.addImageAnnotation,
+  );
 
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(
     null,
@@ -273,19 +290,15 @@ export function PdfAreaSelectionLayer({
   const [isTrimming, setIsTrimming] = useState(false);
 
   const safeViewport = getSafeViewportSize(viewportWidth, viewportHeight);
+  /*
+   * Every pane's layer (left, right, and the popup blank-PDF window) is
+   * enabled together - whichever one the user actually starts dragging on
+   * becomes that gesture's source. Pointer capture keeps a single drag from
+   * ever being read by more than one instance at once.
+   */
   const enabled = useMemo(
-    () =>
-      areaSelectionMode.enabled &&
-      areaSelectionMode.sourcePane === pane &&
-      !drawingMode &&
-      !textBoxAddArmed,
-    [
-      areaSelectionMode.enabled,
-      areaSelectionMode.sourcePane,
-      drawingMode,
-      pane,
-      textBoxAddArmed,
-    ],
+    () => areaSelectionMode.enabled && !drawingMode && !textBoxAddArmed,
+    [areaSelectionMode.enabled, drawingMode, textBoxAddArmed],
   );
 
   useEffect(() => {
@@ -630,6 +643,56 @@ export function PdfAreaSelectionLayer({
 
   const activeRect = confirmedRect ?? selectionRect;
 
+  /*
+   * While area-selection mode is on, this layer covers the whole page (to
+   * catch a pointerdown starting a new selection anywhere) and sits above
+   * PdfImageAnnotationLayer, which is what actually accepts a dropped clip.
+   * That means it also has to accept the drop itself - otherwise, on every
+   * page but the one true "source" pane the old single-source design used to
+   * carve out, this layer would silently swallow the drop and nothing would
+   * ever get pasted.
+   */
+  const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!enabled || !clippedImageSelection) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!enabled || !clippedImageSelection) return;
+
+    const transferredId = event.dataTransfer.getData(
+      "application/pdf-analyzer-clipped-image",
+    );
+    if (transferredId && transferredId !== clippedImageSelection.id) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (safeViewport.width <= 0 || safeViewport.height <= 0) return;
+
+    const containerRect = event.currentTarget.getBoundingClientRect();
+    const placement = computeClippedImageDropRect({
+      clip: clippedImageSelection,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      containerLeft: containerRect.left,
+      containerTop: containerRect.top,
+      viewportWidth: safeViewport.width,
+      viewportHeight: safeViewport.height,
+    });
+
+    addImageAnnotation({
+      id: createImageAnnotationId(),
+      pane,
+      page: pageNumber,
+      ...placement,
+      imageDataUrl: clippedImageSelection.imageDataUrl,
+      sourcePane: clippedImageSelection.sourcePane,
+      sourcePage: clippedImageSelection.sourcePage,
+    });
+  };
+
   const renderTrimHandles = () => {
     if (!confirmedRect) return null;
 
@@ -667,6 +730,8 @@ export function PdfAreaSelectionLayer({
       onPointerMove={handlePointerMove}
       onPointerUp={finishSelection}
       onPointerCancel={finishSelection}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
     >
       {activeRect && (
         <div

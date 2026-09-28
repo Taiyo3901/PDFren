@@ -1,4 +1,4 @@
-import type { PaneId } from "../types/pdf";
+import type { AnnotationPaneId } from "../types/pdf";
 
 export type AnnotationKind = "textbox" | "image";
 
@@ -22,13 +22,13 @@ export type AnnotationViewportSize = {
  */
 const baselines = new Map<string, AnnotationViewportSize>();
 
-function makeKey(kind: AnnotationKind, pane: PaneId, page: number): string {
+function makeKey(kind: AnnotationKind, pane: AnnotationPaneId, page: number): string {
   return `${kind}:${pane}:${page}`;
 }
 
 export function getAnnotationViewport(
   kind: AnnotationKind,
-  pane: PaneId,
+  pane: AnnotationPaneId,
   page: number
 ): AnnotationViewportSize | null {
   return baselines.get(makeKey(kind, pane, page)) ?? null;
@@ -36,7 +36,7 @@ export function getAnnotationViewport(
 
 export function setAnnotationViewport(
   kind: AnnotationKind,
-  pane: PaneId,
+  pane: AnnotationPaneId,
   page: number,
   size: AnnotationViewportSize
 ): void {
@@ -48,7 +48,7 @@ export function setAnnotationViewport(
   });
 }
 
-export function clearPaneAnnotationViewports(pane: PaneId): void {
+export function clearPaneAnnotationViewports(pane: AnnotationPaneId): void {
   for (const key of [...baselines.keys()]) {
     if (key.split(":")[1] === pane) {
       baselines.delete(key);
@@ -56,12 +56,18 @@ export function clearPaneAnnotationViewports(pane: PaneId): void {
   }
 }
 
+/*
+ * Only "left" and "right" ever change identity in a swap - the popup isn't a
+ * side of the split view, so any key belonging to it (or to any future
+ * non-side identifier) must pass through unchanged rather than collapsing
+ * onto "left" by default.
+ */
 export function swapAnnotationViewports(): void {
   const swapped = new Map<string, AnnotationViewportSize>();
 
   for (const [key, size] of baselines) {
     const [kind, pane, page] = key.split(":");
-    const nextPane = pane === "left" ? "right" : "left";
+    const nextPane = pane === "left" ? "right" : pane === "right" ? "left" : pane;
     swapped.set(`${kind}:${nextPane}:${page}`, size);
   }
 

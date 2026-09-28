@@ -1,5 +1,16 @@
 export type PaneId = "left" | "right";
 
+/*
+ * Image annotations and their per-page viewport baselines also need to
+ * identify the floating "popup" blank PDF (see BlankPdfPopup), which is not
+ * a third split-view pane - it never appears in viewerStore, never takes
+ * part in a left/right swap, and is never a text box or drawing target. Only
+ * the types below accept it; every left/right-swap helper that walks these
+ * values must leave anything outside "left"/"right" untouched rather than
+ * defaulting it to one side.
+ */
+export type AnnotationPaneId = PaneId | "popup";
+
 export type PdfRect = {
   page: number;
   x: number;
@@ -105,19 +116,19 @@ export type PdfTextBox = {
 
 export type PdfImageAnnotation = {
   id: string;
-  pane: PaneId;
+  pane: AnnotationPaneId;
   page: number;
   x: number;
   y: number;
   width: number;
   height: number;
   imageDataUrl: string;
-  sourcePane?: PaneId;
+  sourcePane?: AnnotationPaneId;
   sourcePage?: number;
 };
 
 export type PdfPageViewportInfo = {
-  pane: PaneId;
+  pane: AnnotationPaneId;
   page: number;
   width: number;
   height: number;

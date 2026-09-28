@@ -1,9 +1,16 @@
 import { create } from "zustand";
 import type { PaneId } from "../types/pdf";
 
+/*
+ * Cutting and pasting a region is no longer tied to one designated "source"
+ * pane pasting into one designated "blank" pane: either side (or the popup
+ * blank-PDF window) can start a selection, and a drop is accepted anywhere,
+ * including back onto the page it was cut from. So this mode is now just a
+ * single switch shared by every pane's PdfAreaSelectionLayer - whichever one
+ * the user actually drags on is the source for that gesture.
+ */
 export type AreaSelectionMode = {
   enabled: boolean;
-  sourcePane: PaneId | null;
 };
 
 type PdfCreationState = {
@@ -15,7 +22,7 @@ type PdfCreationState = {
   clearBlankPane: (pane?: PaneId) => void;
   swapBlankPane: () => void;
 
-  enableAreaSelection: (sourcePane: PaneId) => void;
+  enableAreaSelection: () => void;
   disableAreaSelection: () => void;
   clearAreaSelection: () => void;
 };
@@ -24,7 +31,6 @@ export const usePdfCreationStore = create<PdfCreationState>((set) => ({
   blankPane: null,
   areaSelectionMode: {
     enabled: false,
-    sourcePane: null,
   },
   selectionClearRequestId: 0,
 
@@ -35,10 +41,6 @@ export const usePdfCreationStore = create<PdfCreationState>((set) => ({
       if (!pane || state.blankPane === pane) {
         return {
           blankPane: null,
-          areaSelectionMode: {
-            enabled: false,
-            sourcePane: null,
-          },
           selectionClearRequestId: state.selectionClearRequestId + 1,
         };
       }
@@ -54,33 +56,16 @@ export const usePdfCreationStore = create<PdfCreationState>((set) => ({
           : state.blankPane === "right"
           ? "left"
           : null,
-      areaSelectionMode: state.areaSelectionMode.enabled
-        ? {
-            enabled: true,
-            sourcePane:
-              state.areaSelectionMode.sourcePane === "left"
-                ? "right"
-                : state.areaSelectionMode.sourcePane === "right"
-                ? "left"
-                : null,
-          }
-        : state.areaSelectionMode,
     })),
 
-  enableAreaSelection: (sourcePane) =>
+  enableAreaSelection: () =>
     set({
-      areaSelectionMode: {
-        enabled: true,
-        sourcePane,
-      },
+      areaSelectionMode: { enabled: true },
     }),
 
   disableAreaSelection: () =>
     set((state) => ({
-      areaSelectionMode: {
-        enabled: false,
-        sourcePane: null,
-      },
+      areaSelectionMode: { enabled: false },
       selectionClearRequestId: state.selectionClearRequestId + 1,
     })),
 

@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
-  PaneId,
+  AnnotationPaneId,
   PdfImageAnnotation,
   PdfPageViewportInfo,
 } from "../types/pdf";
-import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
 import {
   getAnnotationViewport,
   setAnnotationViewport,
 } from "../pdf/annotationViewportRegistry";
+import { computeClippedImageDropRect } from "../pdf/clippedImageDrop";
 
 export type PdfImageAnnotationLayerProps = {
-  pane: PaneId;
+  pane: AnnotationPaneId;
   pageNumber: number;
   viewportWidth: number;
   viewportHeight: number;
@@ -290,7 +290,6 @@ export function PdfImageAnnotationLayer({
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
   const [croppingId, setCroppingId] = useState<string | null>(null);
 
-  const blankPane = usePdfCreationStore((state) => state.blankPane);
   const clippedImageSelection = usePdfImageAnnotationStore(
     (state) => state.clippedImageSelection,
   );
@@ -318,7 +317,13 @@ export function PdfImageAnnotationLayer({
 
   const safeViewportWidth = Math.max(0, viewportWidth);
   const safeViewportHeight = Math.max(0, viewportHeight);
-  const canDropHere = blankPane === pane;
+  /*
+   * Any page of any pane (left, right, or the popup blank-PDF window) accepts
+   * a drop as long as something has actually been cut - cropping is no longer
+   * restricted to "paste only onto the blank PDF", so a region can move
+   * between the two real documents, or back onto the very one it came from.
+   */
+  const canDropHere = Boolean(clippedImageSelection);
   const pageAnnotations = useMemo(
     () =>
       imageAnnotations.filter(
@@ -430,36 +435,22 @@ export function PdfImageAnnotationLayer({
 
     if (safeViewportWidth <= 0 || safeViewportHeight <= 0) return;
 
-    const rect = event.currentTarget.getBoundingClientRect();
-    /*
-     * Scale uniformly (never independently per axis) so a tall/narrow crop
-     * keeps its aspect ratio instead of being squashed when only its height
-     * would have exceeded the viewport cap.
-     */
-    const widthScale =
-      (safeViewportWidth * 0.85) / Math.max(1, clippedImageSelection.width);
-    const heightScale =
-      (safeViewportHeight * 0.85) / Math.max(1, clippedImageSelection.height);
-    const scale = Math.min(1, widthScale, heightScale);
-    const desiredWidth = clippedImageSelection.width * scale;
-    const desiredHeight = clippedImageSelection.height * scale;
+    const containerRect = event.currentTarget.getBoundingClientRect();
+    const placement = computeClippedImageDropRect({
+      clip: clippedImageSelection,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      containerLeft: containerRect.left,
+      containerTop: containerRect.top,
+      viewportWidth: safeViewportWidth,
+      viewportHeight: safeViewportHeight,
+    });
 
     addImageAnnotation({
       id: createImageAnnotationId(),
       pane,
       page: pageNumber,
-      x: clamp(
-        event.clientX - rect.left - desiredWidth / 2,
-        0,
-        Math.max(0, safeViewportWidth - desiredWidth),
-      ),
-      y: clamp(
-        event.clientY - rect.top - desiredHeight / 2,
-        0,
-        Math.max(0, safeViewportHeight - desiredHeight),
-      ),
-      width: desiredWidth,
-      height: desiredHeight,
+      ...placement,
       imageDataUrl: clippedImageSelection.imageDataUrl,
       sourcePane: clippedImageSelection.sourcePane,
       sourcePage: clippedImageSelection.sourcePage,

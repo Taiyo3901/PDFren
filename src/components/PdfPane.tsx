@@ -132,6 +132,65 @@ function getMaxScrollLeft(container: HTMLElement): number {
   return Math.max(0, container.scrollWidth - container.clientWidth);
 }
 
+/*
+ * Finds the page whose vertical span contains a given position in the pane's
+ * scroll coordinate space, via binary search over page numbers instead of
+ * checking every page.
+ *
+ * Every page - rendered or still a placeholder - gets a wrapper div sized to
+ * the document's page height as soon as basePageSize is known, so page tops
+ * are monotonically increasing in page order regardless of which pages have
+ * actually mounted their canvas yet. That is exactly what binary search
+ * needs, and each probe is one getScrollSpaceBox call (a handful of
+ * offsetParent hops) instead of a getBoundingClientRect() forced-layout read
+ * on every single page. For a document with a few dozen pages the
+ * difference is invisible; for one with several thousand, the linear scan
+ * was slow enough to blow through the 300-650ms windows the zoom-anchor
+ * restore below depends on, so a scroll or intersection event firing mid
+ * restore would read a stale mid-transition layout and land on the wrong
+ * page - which is what made zooming a huge PDF jump away from where the
+ * user was, sometimes by hundreds of pages in either direction.
+ */
+function findPageAtScrollPosition(params: {
+  container: HTMLElement;
+  pageRefs: Record<number, HTMLDivElement | null>;
+  totalPages: number;
+  targetPosition: number;
+}): number | null {
+  const { container, pageRefs, totalPages, targetPosition } = params;
+  if (totalPages <= 0) return null;
+
+  let low = 1;
+  let high = totalPages;
+  let best: number | null = null;
+
+  // Bounded by design (log2 of the page count), so this never approaches the
+  // cost of the linear scan it replaces even for a document with 100k pages.
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const element = pageRefs[mid];
+
+    if (!element) {
+      // A page without a wrapper yet (component still mounting): the nearest
+      // page found so far is a reasonable answer, better than guessing.
+      break;
+    }
+
+    const box = getScrollSpaceBox(element, container);
+    best = mid;
+
+    if (targetPosition < box.top) {
+      high = mid - 1;
+    } else if (targetPosition > box.top + box.height) {
+      low = mid + 1;
+    } else {
+      return mid;
+    }
+  }
+
+  return best;
+}
+
 function getReadableErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -192,6 +251,7 @@ export function PdfPane({
   const lastJumpRequestIdRef = useRef(paneState.jumpRequestId);
   const previousScaleRef = useRef(paneState.userScale);
   const pendingScaleAnchorRef = useRef<ScrollAnchor | null>(null);
+  const scaleRestoreRequestIdRef = useRef(0);
   const latestStableAnchorRef = useRef<ScrollAnchor | null>(null);
   const fullscreenAnchorRef = useRef<ScrollAnchor | null>(null);
   const suppressPageDetectUntilRef = useRef(0);
@@ -242,6 +302,7 @@ export function PdfPane({
     lastJumpRequestIdRef.current = paneState.jumpRequestId;
     previousScaleRef.current = paneState.userScale;
     pendingScaleAnchorRef.current = null;
+    scaleRestoreRequestIdRef.current += 1;
     latestStableAnchorRef.current = null;
     suppressPageDetectUntilRef.current = Date.now() + 1200;
     lastAvailableWidthRef.current = null;
@@ -449,30 +510,15 @@ export function PdfPane({
     const container = containerRef.current;
     if (!container || !pdf) return paneState.pageNumber;
 
-    const containerRect = container.getBoundingClientRect();
-    let bestPage = paneState.pageNumber;
-    let bestVisibleArea = 0;
+    const viewportCenter = container.scrollTop + container.clientHeight / 2;
+    const found = findPageAtScrollPosition({
+      container: container as HTMLElement,
+      pageRefs: pageRefs.current,
+      totalPages: pdf.numPages,
+      targetPosition: viewportCenter,
+    });
 
-    for (let page = 1; page <= pdf.numPages; page += 1) {
-      const element = pageRefs.current[page];
-      if (!element) continue;
-
-      const rect = element.getBoundingClientRect();
-      const visibleTop = Math.max(rect.top, containerRect.top);
-      const visibleBottom = Math.min(rect.bottom, containerRect.bottom);
-      const visibleHeight = Math.max(0, visibleBottom - visibleTop);
-      const visibleLeft = Math.max(rect.left, containerRect.left);
-      const visibleRight = Math.min(rect.right, containerRect.right);
-      const visibleWidth = Math.max(0, visibleRight - visibleLeft);
-      const visibleArea = visibleWidth * visibleHeight;
-
-      if (visibleArea > bestVisibleArea) {
-        bestVisibleArea = visibleArea;
-        bestPage = page;
-      }
-    }
-
-    return bestPage;
+    return found ?? paneState.pageNumber;
   }, [fullscreenMode, paneState.pageNumber, pdf]);
 
   const getScrollAnchor = useCallback((): ScrollAnchor | null => {
@@ -517,23 +563,13 @@ export function PdfPane({
         container.clientHeight
       );
 
-      let page = getDominantVisiblePage();
-
-      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-        const element = pageRefs.current[pageNumber];
-        if (!element) continue;
-
-        const rect = element.getBoundingClientRect();
-        if (
-          clientX >= rect.left &&
-          clientX <= rect.right &&
-          clientY >= rect.top &&
-          clientY <= rect.bottom
-        ) {
-          page = pageNumber;
-          break;
-        }
-      }
+      const page =
+        findPageAtScrollPosition({
+          container: container as HTMLElement,
+          pageRefs: pageRefs.current,
+          totalPages: pdf.numPages,
+          targetPosition: container.scrollTop + viewportY,
+        }) ?? getDominantVisiblePage();
 
       const pageElement = pageRefs.current[page];
       if (!pageElement) return null;
@@ -945,8 +981,37 @@ export function PdfPane({
     const anchor =
       pendingScaleAnchorRef.current ?? latestStableAnchorRef.current;
 
+    /*
+     * Button/keyboard zoom changes userScale directly with no debounce, so a
+     * burst of clicks (or held-down Ctrl+/-) can trigger this effect again
+     * before the previous run's double-rAF has restored the scroll position.
+     * Each run used to schedule its own independent restore regardless, so
+     * whichever one's rAFs happened to fire last "won" using whatever anchor
+     * it had captured - typically a stale one from mid-transition - which is
+     * what made rapid zooming drift away from the page the user was on. Only
+     * the most recent scheduled restore may run; every earlier one it
+     * superseded is a no-op, since the newest anchor is the one that reflects
+     * where the user actually was before the whole burst started.
+     */
+    const requestId = ++scaleRestoreRequestIdRef.current;
+
+    /*
+     * Arm the suppression window right away, not only once a restore actually
+     * runs. restoreScrollAnchor assigns scrollTop/scrollLeft directly, which
+     * still dispatches an async native "scroll" event; during a rapid burst
+     * every click but the last has its own restore skipped by the requestId
+     * check above, so if the window were only (re-)armed by a restore that
+     * ran, a scroll event landing in the gap between two superseded clicks
+     * would go unsuppressed and updateDominantVisiblePage would read the page
+     * mid-transition - between one click's layout and the next - and shove
+     * paneState.pageNumber to whatever that momentary snapshot showed.
+     */
+    suppressPageDetectUntilRef.current = Date.now() + 300;
+
     window.requestAnimationFrame(() =>
       window.requestAnimationFrame(() => {
+        if (scaleRestoreRequestIdRef.current !== requestId) return;
+
         restoreScrollAnchor(anchor);
         pendingScaleAnchorRef.current = null;
         suppressPageDetectUntilRef.current = Date.now() + 300;

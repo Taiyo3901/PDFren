@@ -1,7 +1,7 @@
 import { PDFDocument, LineCapStyle, StandardFonts, rgb } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { pdfjsLib } from "../lib/pdfjs";
-import type { PaneId, PdfImageAnnotation, PdfPageViewportInfo, PdfTextBox } from "../types/pdf";
+import type { AnnotationPaneId, PdfImageAnnotation, PdfPageViewportInfo, PdfTextBox } from "../types/pdf";
 import type { DrawStroke } from "../store/pdfDrawingStore";
 
 type PdfFontLike = { widthOfTextAtSize: (text: string, size: number) => number };
@@ -9,7 +9,7 @@ type PdfPoint = { x: number; y: number };
 
 type ExportAnnotatedPdfParams = {
   pdfBytes?: ArrayBuffer;
-  pane: PaneId;
+  pane: AnnotationPaneId;
   textBoxes: PdfTextBox[];
   viewportInfos: PdfPageViewportInfo[];
   drawStrokes?: DrawStroke[];
@@ -306,11 +306,11 @@ async function drawImageAnnotationsOnPdfPage(params: { pdfDoc: PDFDocument; pdfP
   pdfPage.drawImage(image, { x: pdfX, y: pdfY, width: pdfWidth, height: pdfHeight, opacity: 1 });
 }
 
-function getViewportInfo(params: { viewportInfos: PdfPageViewportInfo[]; pane: PaneId; page: number }) {
+function getViewportInfo(params: { viewportInfos: PdfPageViewportInfo[]; pane: AnnotationPaneId; page: number }) {
   return params.viewportInfos.find((info) => info.pane === params.pane && info.page === params.page && info.width > 0 && info.height > 0);
 }
 
-async function exportDirectPdf(params: { pdfBytes: ArrayBuffer; pane: PaneId; textBoxes: PdfTextBox[]; viewportInfos: PdfPageViewportInfo[]; drawStrokes?: DrawStroke[]; imageAnnotations?: PdfImageAnnotation[] }): Promise<Uint8Array> {
+async function exportDirectPdf(params: { pdfBytes: ArrayBuffer; pane: AnnotationPaneId; textBoxes: PdfTextBox[]; viewportInfos: PdfPageViewportInfo[]; drawStrokes?: DrawStroke[]; imageAnnotations?: PdfImageAnnotation[] }): Promise<Uint8Array> {
   const { pdfBytes, pane, textBoxes, viewportInfos, drawStrokes = [], imageAnnotations = [] } = params;
   const pdfDoc = await PDFDocument.load(pdfBytes.slice(0), { ignoreEncryption: true });
   const targetBoxes = textBoxes.filter((box) => box.pane === pane && box.text.trim().length > 0);
@@ -364,7 +364,7 @@ async function renderPdfPageToPng(params: { pdf: any; pageNumber: number; scale:
   return { pngBytes: new Uint8Array(arrayBuffer), width: displayViewport.width, height: displayViewport.height };
 }
 
-async function exportFlattenedPdf(params: { pdfBytes: ArrayBuffer; pane: PaneId; textBoxes: PdfTextBox[]; viewportInfos: PdfPageViewportInfo[]; drawStrokes?: DrawStroke[]; imageAnnotations?: PdfImageAnnotation[]; password?: string }): Promise<Uint8Array> {
+async function exportFlattenedPdf(params: { pdfBytes: ArrayBuffer; pane: AnnotationPaneId; textBoxes: PdfTextBox[]; viewportInfos: PdfPageViewportInfo[]; drawStrokes?: DrawStroke[]; imageAnnotations?: PdfImageAnnotation[]; password?: string }): Promise<Uint8Array> {
   const { pdfBytes, pane, textBoxes, viewportInfos, drawStrokes = [], imageAnnotations = [], password } = params;
   const targetBoxes = textBoxes.filter((box) => box.pane === pane && box.text.trim().length > 0);
   const targetStrokes = drawStrokes.filter((stroke) => stroke.pane === pane);

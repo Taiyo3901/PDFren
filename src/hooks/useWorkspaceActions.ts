@@ -24,6 +24,7 @@ import { usePdfSourceStore } from "../store/pdfSourceStore";
 import { usePdfDrawingStore } from "../store/pdfDrawingStore";
 import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
+import { usePopupBlankPdfStore } from "../store/popupBlankPdfStore";
 import { useUiStore } from "../store/uiStore";
 
 export type JumpHighlightTarget = {
@@ -376,6 +377,20 @@ export function useWorkspaceActions() {
     usePdfTextBoxStore.getState().armTextBoxAdd();
   }, [clearSelectionStates, clearTransientUi]);
 
+  /*
+   * The toolbar button both starts and stops "click the PDF to add a text
+   * box" mode, mirroring how the freehand pen button works: pressing it again
+   * while armed turns the mode off instead of re-arming it.
+   */
+  const toggleTextBoxAdd = useCallback(() => {
+    if (usePdfTextBoxStore.getState().textBoxAddArmed) {
+      usePdfTextBoxStore.getState().cancelTextBoxAdd();
+      return;
+    }
+
+    armTextBoxAdd();
+  }, [armTextBoxAdd]);
+
   const toggleDrawing = useCallback(() => {
     clearTransientUi();
     usePdfTextBoxStore.getState().selectTextBox(null);
@@ -384,9 +399,64 @@ export function useWorkspaceActions() {
     usePdfDrawingStore.getState().toggleDrawingMode();
   }, [clearSelectionStates, clearTransientUi]);
 
+  /*
+   * With both panes already occupied there is no empty pane left to load a
+   * blank PDF into, so it opens as a floating popup window instead (see
+   * BlankPdfPopup) - a scratch page that sits above both real documents and
+   * can receive (or itself be the source of) a cut region from either one.
+   */
   const createBlankPane = useCallback(async () => {
     const viewer = useViewerStore.getState();
-    if (viewer.panes.left.pdfUrl && viewer.panes.right.pdfUrl) return;
+    const isDual = Boolean(
+      viewer.panes.left.pdfUrl && viewer.panes.right.pdfUrl,
+    );
+
+    if (isDual) {
+      // A popup is already open; creating another would silently discard it
+      // (and any images pasted onto it) without the user ever choosing to.
+      if (usePopupBlankPdfStore.getState().isOpen) return;
+
+      try {
+        clearTransientUi();
+        usePdfTextBoxStore.getState().selectTextBox(null);
+        usePdfDrawingStore.getState().setDrawingMode(false);
+        usePdfCreationStore.getState().disableAreaSelection();
+        clearSelectionStates();
+
+        const sizeSourcePane = useUiStore.getState().activePane;
+        const sourceBytes =
+          usePdfSourceStore.getState().pdfBytesByPane[sizeSourcePane];
+        const sourceSize = sourceBytes
+          ? await getPdfPageSize(
+              sourceBytes,
+              viewer.panes[sizeSourcePane].pageNumber,
+            )
+          : null;
+
+        const bytes = await createBlankPdf(
+          sourceSize
+            ? { width: sourceSize.width, height: sourceSize.height }
+            : undefined,
+        );
+
+        /*
+         * Belt and suspenders alongside the isOpen guard above: make sure no
+         * stale "popup"-tagged annotations from a previous popup (closed
+         * without going through usePopupBlankPdfActions().close, which clears
+         * them) survive to be shown, at the wrong positions, on this new one.
+         */
+        usePdfImageAnnotationStore.getState().clearPaneImageAnnotations("popup");
+        clearPaneAnnotationViewports("popup");
+
+        usePopupBlankPdfStore
+          .getState()
+          .open({ bytes: pdfBytesToArrayBuffer(bytes), totalPages: 1 });
+      } catch (error) {
+        alert(`白紙PDFの作成に失敗しました: ${getErrorMessage(error)}`);
+      }
+
+      return;
+    }
 
     const sourcePane: PaneId | null = viewer.panes.left.pdfUrl
       ? "left"
@@ -570,25 +640,17 @@ export function useWorkspaceActions() {
     }
   }, []);
 
-  const toggleAreaSelection = useCallback(
-    (sourcePane: PaneId | null) => {
-      if (!sourcePane) return;
+  const toggleAreaSelection = useCallback(() => {
+    const creation = usePdfCreationStore.getState();
 
-      const creation = usePdfCreationStore.getState();
+    if (creation.areaSelectionMode.enabled) {
+      creation.disableAreaSelection();
+      clearSelectionStates();
+      return;
+    }
 
-      if (
-        creation.areaSelectionMode.enabled &&
-        creation.areaSelectionMode.sourcePane === sourcePane
-      ) {
-        creation.disableAreaSelection();
-        clearSelectionStates();
-        return;
-      }
-
-      creation.enableAreaSelection(sourcePane);
-    },
-    [clearSelectionStates],
-  );
+    creation.enableAreaSelection();
+  }, [clearSelectionStates]);
 
   const jumpAndHighlight = useCallback((target: JumpHighlightTarget) => {
     usePdfTextBoxStore.getState().cancelTextBoxAdd();
@@ -635,6 +697,7 @@ export function useWorkspaceActions() {
     swapPanes,
     toggleAreaSelection,
     toggleDrawing,
+    toggleTextBoxAdd,
     zoomIn,
     zoomOut,
   };

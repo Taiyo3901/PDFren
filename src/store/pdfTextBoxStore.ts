@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  AnnotationPaneId,
   PaneId,
   PdfPageViewportInfo,
   PdfTextBox,
@@ -16,7 +17,7 @@ type PdfTextBoxState = {
   addTextBox: (box: PdfTextBox) => void;
   updateTextBox: (id: string, patch: Partial<PdfTextBox>) => void;
   removeTextBox: (id: string) => void;
-  clearPaneTextBoxes: (pane: PaneId) => void;
+  clearPaneTextBoxes: (pane: AnnotationPaneId) => void;
   restorePaneTextBoxes: (pane: PaneId, boxes: PdfTextBox[]) => void;
   swapPaneTextBoxes: () => void;
   selectTextBox: (id: string | null) => void;
@@ -93,6 +94,12 @@ export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
       ],
     })),
 
+  /*
+   * viewportInfos also carries baselines the popup blank-PDF window writes
+   * under the "popup" pane id (see BlankPdfPopup) so exporting it can find
+   * its page scale. That id is not a side of the split view, so it must pass
+   * through a left/right swap unchanged rather than defaulting to "left".
+   */
   swapPaneTextBoxes: () =>
     set((state) => ({
       textBoxes: state.textBoxes.map((box) => ({
@@ -101,7 +108,8 @@ export const usePdfTextBoxStore = create<PdfTextBoxState>((set) => ({
       })),
       viewportInfos: state.viewportInfos.map((info) => ({
         ...info,
-        pane: info.pane === "left" ? "right" : "left",
+        pane:
+          info.pane === "left" ? "right" : info.pane === "right" ? "left" : info.pane,
       })),
       selectedTextBoxId: null,
       textBoxAddArmed: false,

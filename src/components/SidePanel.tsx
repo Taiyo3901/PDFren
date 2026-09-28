@@ -18,7 +18,9 @@ import { usePdfDrawingStore } from "../store/pdfDrawingStore";
 import { usePdfCreationStore } from "../store/pdfCreationStore";
 import { usePdfImageAnnotationStore } from "../store/pdfImageAnnotationStore";
 import { useHighlightStore } from "../store/highlightStore";
+import { usePopupBlankPdfStore } from "../store/popupBlankPdfStore";
 import { useWorkspaceActions } from "../hooks/useWorkspaceActions";
+import { usePopupBlankPdfActions } from "../hooks/usePopupBlankPdfActions";
 
 type TextItemsByPane = { left: PdfTextItem[]; right: PdfTextItem[] };
 
@@ -351,16 +353,19 @@ function SearchPanel({
 
 function AnnotatePanel() {
   const textBoxAddArmed = usePdfTextBoxStore((state) => state.textBoxAddArmed);
-  const cancelTextBoxAdd = usePdfTextBoxStore((state) => state.cancelTextBoxAdd);
   const drawingMode = usePdfDrawingStore((state) => state.drawingMode);
+  const tool = usePdfDrawingStore((state) => state.tool);
+  const setTool = usePdfDrawingStore((state) => state.setTool);
   const penColor = usePdfDrawingStore((state) => state.penColor);
   const penWidth = usePdfDrawingStore((state) => state.penWidth);
+  const eraserWidth = usePdfDrawingStore((state) => state.eraserWidth);
   const setPenColor = usePdfDrawingStore((state) => state.setPenColor);
   const setPenWidth = usePdfDrawingStore((state) => state.setPenWidth);
+  const setEraserWidth = usePdfDrawingStore((state) => state.setEraserWidth);
   const undoStroke = usePdfDrawingStore((state) => state.undoStroke);
   const clearStrokes = usePdfDrawingStore((state) => state.clearStrokes);
 
-  const { armTextBoxAdd, toggleDrawing } = useWorkspaceActions();
+  const { toggleDrawing, toggleTextBoxAdd } = useWorkspaceActions();
 
   return (
     <>
@@ -368,7 +373,7 @@ function AnnotatePanel() {
         <button
           type="button"
           className={textBoxAddArmed ? "tool-tile is-active" : "tool-tile"}
-          onClick={armTextBoxAdd}
+          onClick={toggleTextBoxAdd}
         >
           <Icon name="text" size={20} />
           <span>テキストボックス</span>
@@ -384,40 +389,68 @@ function AnnotatePanel() {
         </button>
       </div>
 
-      {textBoxAddArmed && (
-        <div className="callout">
-          <p>PDF上をクリックすると、その位置にテキストボックスを追加します。</p>
-          <button type="button" className="btn btn-quiet" onClick={cancelTextBoxAdd}>
-            キャンセル
-          </button>
-        </div>
-      )}
-
       {drawingMode && (
         <section className="field-group">
-          <h3 className="field-group-title">ペン設定</h3>
+          <h3 className="field-group-title">ツール</h3>
 
-          <label className="field-row">
-            <span className="field-label">色</span>
-            <input
-              type="color"
-              className="color-swatch"
-              value={penColor}
-              onChange={(event) => setPenColor(event.target.value)}
-            />
-          </label>
+          <div className="segmented">
+            <button
+              type="button"
+              className={tool === "pen" ? "segment is-active" : "segment"}
+              onClick={() => setTool("pen")}
+              title="ペン"
+            >
+              <Icon name="pen" size={14} />
+              <span>ペン</span>
+            </button>
+            <button
+              type="button"
+              className={tool === "eraser" ? "segment is-active" : "segment"}
+              onClick={() => setTool("eraser")}
+              title="消しゴム"
+            >
+              <Icon name="eraser" size={14} />
+              <span>消しゴム</span>
+            </button>
+          </div>
 
-          <label className="field-row">
-            <span className="field-label">太さ</span>
-            <input
-              type="range"
-              min={1}
-              max={32}
-              value={penWidth}
-              onChange={(event) => setPenWidth(Number(event.target.value))}
-            />
-            <span className="field-value">{penWidth}</span>
-          </label>
+          {tool === "pen" ? (
+            <>
+              <label className="field-row">
+                <span className="field-label">色</span>
+                <input
+                  type="color"
+                  className="color-swatch"
+                  value={penColor}
+                  onChange={(event) => setPenColor(event.target.value)}
+                />
+              </label>
+
+              <label className="field-row">
+                <span className="field-label">太さ</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={32}
+                  value={penWidth}
+                  onChange={(event) => setPenWidth(Number(event.target.value))}
+                />
+                <span className="field-value">{penWidth}</span>
+              </label>
+            </>
+          ) : (
+            <label className="field-row">
+              <span className="field-label">大きさ</span>
+              <input
+                type="range"
+                min={8}
+                max={120}
+                value={eraserWidth}
+                onChange={(event) => setEraserWidth(Number(event.target.value))}
+              />
+              <span className="field-value">{eraserWidth}</span>
+            </label>
+          )}
 
           <div className="btn-row">
             <button
@@ -433,7 +466,7 @@ function AnnotatePanel() {
               className="btn btn-quiet"
               onClick={() => clearStrokes()}
             >
-              <Icon name="eraser" size={16} />
+              <Icon name="trash" size={16} />
               <span>全消去</span>
             </button>
           </div>
@@ -538,6 +571,9 @@ function CreatePanel() {
   const clippedImageSelection = usePdfImageAnnotationStore(
     (state) => state.clippedImageSelection,
   );
+  const popupOpen = usePopupBlankPdfStore((state) => state.isOpen);
+  const popupPageNumber = usePopupBlankPdfStore((state) => state.pageNumber);
+  const popupTotalPages = usePopupBlankPdfStore((state) => state.totalPages);
 
   const {
     addBlankPage,
@@ -547,14 +583,31 @@ function CreatePanel() {
     rotateBlankPage,
     toggleAreaSelection,
   } = useWorkspaceActions();
+  const popupActions = usePopupBlankPdfActions();
 
-  const isDual = Boolean(panes.left.pdfUrl && panes.right.pdfUrl);
-  const sourcePane: PaneId | null =
-    blankPane === "right" ? "left" : blankPane === "left" ? "right" : null;
-  const canUseAreaSelection = Boolean(
-    blankPane && sourcePane && panes[sourcePane].pdfUrl,
-  );
-  const blankTotalPages = blankPane ? panes[blankPane].totalPages : 0;
+  const hasLeftPdf = Boolean(panes.left.pdfUrl);
+  const hasRightPdf = Boolean(panes.right.pdfUrl);
+  const isDual = hasLeftPdf && hasRightPdf;
+
+  /*
+   * A blank PDF is either the embedded one in a split-view pane, or the
+   * floating popup - never both, since the popup only opens when both panes
+   * are already occupied and the embedded form needs one pane free. "Page
+   * editing" and "cut & paste" below act on whichever one is actually open.
+   */
+  const hasBlankTarget = popupOpen || Boolean(blankPane);
+  const blankTotalPages = popupOpen
+    ? popupTotalPages
+    : blankPane
+      ? panes[blankPane].totalPages
+      : 0;
+  const addPage = popupOpen ? popupActions.addPage : addBlankPage;
+  const rotatePage = popupOpen ? popupActions.rotatePage : rotateBlankPage;
+  const removePage = popupOpen ? popupActions.removePage : removeBlankPage;
+
+  // Creating another would silently replace the one already being edited.
+  const canCreateBlankPdf = !hasBlankTarget && (hasLeftPdf || hasRightPdf);
+  const canUseAreaSelection = hasLeftPdf || hasRightPdf;
 
   return (
     <>
@@ -564,12 +617,16 @@ function CreatePanel() {
         <button
           type="button"
           className="btn btn-secondary btn-block"
-          disabled={isDual || (!panes.left.pdfUrl && !panes.right.pdfUrl)}
+          disabled={!canCreateBlankPdf}
           onClick={() => void createBlankPane()}
           title={
-            isDual
-              ? "左右2画面表示中は白紙PDFを作成できません"
-              : "反対側に白紙PDFを作成します"
+            hasBlankTarget
+              ? "既に作成した白紙PDFを閉じてから作成できます"
+              : isDual
+                ? "ポップアップウィンドウとして白紙PDFを作成します"
+                : hasLeftPdf || hasRightPdf
+                  ? "反対側に白紙PDFを作成します"
+                  : "PDFを開くと使用できます"
           }
         >
           <Icon name="page-plus" size={16} />
@@ -577,10 +634,23 @@ function CreatePanel() {
         </button>
 
         <p className="status-line">
-          {blankPane
-            ? `${blankPane === "left" ? "左" : "右"}ペインで編集中 (${blankTotalPages}ページ)`
-            : "まだ作成されていません"}
+          {popupOpen
+            ? `ポップアップで編集中 (${blankTotalPages}ページ / p.${popupPageNumber})`
+            : blankPane
+              ? `${blankPane === "left" ? "左" : "右"}ペインで編集中 (${blankTotalPages}ページ)`
+              : "まだ作成されていません"}
         </p>
+
+        {popupOpen && (
+          <button
+            type="button"
+            className="btn btn-quiet btn-block"
+            onClick={popupActions.close}
+          >
+            <Icon name="close" size={16} />
+            <span>ポップアップを閉じる</span>
+          </button>
+        )}
       </section>
 
       <section className="field-group">
@@ -590,8 +660,8 @@ function CreatePanel() {
           <button
             type="button"
             className="btn btn-quiet"
-            disabled={!blankPane}
-            onClick={() => void addBlankPage()}
+            disabled={!hasBlankTarget}
+            onClick={() => void addPage()}
           >
             <Icon name="page-plus" size={16} />
             <span>ページ追加</span>
@@ -600,8 +670,8 @@ function CreatePanel() {
           <button
             type="button"
             className="btn btn-quiet"
-            disabled={!blankPane}
-            onClick={() => void rotateBlankPage()}
+            disabled={!hasBlankTarget}
+            onClick={() => void rotatePage()}
           >
             <Icon name="rotate" size={16} />
             <span>90度回転</span>
@@ -611,10 +681,10 @@ function CreatePanel() {
         <button
           type="button"
           className="btn btn-quiet btn-block is-danger"
-          disabled={!blankPane || blankTotalPages <= 1}
-          onClick={() => void removeBlankPage()}
+          disabled={!hasBlankTarget || blankTotalPages <= 1}
+          onClick={() => void removePage()}
           title={
-            blankPane && blankTotalPages <= 1
+            hasBlankTarget && blankTotalPages <= 1
               ? "最後の1ページは削除できません"
               : "表示中のページを削除します"
           }
@@ -635,11 +705,11 @@ function CreatePanel() {
               : "btn btn-secondary btn-block"
           }
           disabled={!canUseAreaSelection}
-          onClick={() => toggleAreaSelection(sourcePane)}
+          onClick={toggleAreaSelection}
           title={
             canUseAreaSelection
-              ? "元PDF上でドラッグして範囲を選び、白紙PDF側へドラッグして貼り付けます"
-              : "白紙PDFを作成すると使用できます"
+              ? "PDF上でドラッグして範囲を選び、貼り付けたいPDF側へドラッグします(左右どちらでも、同じPDF内でも貼り付けられます)"
+              : "PDFを開くと使用できます"
           }
         >
           <Icon name="crop" size={16} />
@@ -656,12 +726,14 @@ function CreatePanel() {
         </button>
 
         {areaSelectionMode.enabled && !clippedImageSelection && (
-          <p className="empty-note">元PDF上をドラッグして範囲を選択してください。</p>
+          <p className="empty-note">
+            PDF上をドラッグして範囲を選択してください。左右どちらのPDF、ポップアップの白紙PDFでも選択できます。
+          </p>
         )}
 
         {clippedImageSelection && (
           <p className="empty-note">
-            選択範囲を白紙PDF側へドラッグすると、その位置に貼り付けられます。
+            選択範囲を貼り付けたい場所へドラッグしてください。切り取り元と同じPDF・同じページへも貼り付けられます。
           </p>
         )}
       </section>
